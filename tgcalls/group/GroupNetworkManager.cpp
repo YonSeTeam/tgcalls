@@ -602,9 +602,9 @@ GroupNetworkManager::SelectedRoute GroupNetworkManager::selectedRoute() const {
     auto result = SelectedRoute();
     const auto connection = _transportChannel ? _transportChannel->selected_connection() : nullptr;
     if (connection) {
-        result.localType = connection->local_candidate().type();
+        result.localType = std::string(connection->local_candidate().type_name());
         result.localAddress = connection->local_candidate().address().ToString();
-        result.remoteType = connection->remote_candidate().type();
+        result.remoteType = std::string(connection->remote_candidate().type_name());
         result.remoteAddress = connection->remote_candidate().address().ToString();
     }
     return result;
