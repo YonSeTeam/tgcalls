@@ -2198,9 +2198,10 @@ public:
         }
         auto &encoding = parameters.encodings[0];
         encoding.max_framerate = double(std::max(quality.fps, 1));
+        // 0 keeps the engine's default for a shared screen (ScreencastQuality.h), as without a quality.
         encoding.max_bitrate_bps = (quality.maxBitrateKbps > 0)
             ? std::optional<int>(quality.maxBitrateKbps * 1000)
-            : std::optional<int>(1200 * 1024);
+            : std::optional<int>(videoSendMaxBitrateBps());
         parameters.degradation_preference = quality.preferMotion
             ? webrtc::DegradationPreference::MAINTAIN_FRAMERATE
             : webrtc::DegradationPreference::MAINTAIN_RESOLUTION;
