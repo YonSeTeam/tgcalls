@@ -54,9 +54,9 @@ public:
     }
 };
 #else // WEBRTC_MAC
-rtc::Thread *GlobalCapturerThread() {
+webrtc::Thread *GlobalCapturerThread() {
     static auto result = [] {
-        auto thread = rtc::Thread::Create();
+        auto thread = webrtc::Thread::Create();
         thread->SetName("WebRTC-DesktopCapturer", nullptr);
         thread->Start();
         return thread;
@@ -77,7 +77,7 @@ public:
     }
 
 private:
-    rtc::Thread *_thread;
+    webrtc::Thread *_thread;
 
 };
 #endif // WEBRTC_MAC
@@ -113,9 +113,9 @@ public:
         webrtc::DesktopCapturer::Result result,
         std::unique_ptr<webrtc::DesktopFrame> frame) override;
 	void setOutput(
-		std::shared_ptr<rtc::VideoSinkInterface<webrtc::VideoFrame>> sink);
+		std::shared_ptr<webrtc::VideoSinkInterface<webrtc::VideoFrame>> sink);
 	void setSecondaryOutput(
-		std::shared_ptr<rtc::VideoSinkInterface<webrtc::VideoFrame>> sink);
+		std::shared_ptr<webrtc::VideoSinkInterface<webrtc::VideoFrame>> sink);
     void setOnFatalError(std::function<void ()>);
     void setOnPause(std::function<void (bool)>);
     void setQuality(
@@ -124,10 +124,10 @@ public:
 private:
     void deliverScaled(const webrtc::DesktopFrame &frame);
 
-    rtc::scoped_refptr<webrtc::I420Buffer> i420_buffer_;
-	std::shared_ptr<rtc::VideoSinkInterface<webrtc::VideoFrame>> _sink;
+    webrtc::scoped_refptr<webrtc::I420Buffer> i420_buffer_;
+	std::shared_ptr<webrtc::VideoSinkInterface<webrtc::VideoFrame>> _sink;
 	std::shared_ptr<
-        rtc::VideoSinkInterface<webrtc::VideoFrame>> _secondarySink;
+        webrtc::VideoSinkInterface<webrtc::VideoFrame>> _secondarySink;
     DesktopSize size_;
     std::function<void ()> _onFatalError;
     std::function<void (bool)> _onPause;
@@ -147,8 +147,8 @@ public:
 
     void start();
     void stop();
-    void setOutput(std::shared_ptr<rtc::VideoSinkInterface<webrtc::VideoFrame>> sink);
-    void setSecondaryOutput(std::shared_ptr<rtc::VideoSinkInterface<webrtc::VideoFrame>> sink);
+    void setOutput(std::shared_ptr<webrtc::VideoSinkInterface<webrtc::VideoFrame>> sink);
+    void setSecondaryOutput(std::shared_ptr<webrtc::VideoSinkInterface<webrtc::VideoFrame>> sink);
     void loop();
     void setOnFatalError(std::function<void ()>);
     void setOnPause(std::function<void (bool)>);
@@ -375,7 +375,7 @@ void SourceFrameCallbackImpl::setQuality(
 }
 
 void SourceFrameCallbackImpl::setOutput(
-        std::shared_ptr<rtc::VideoSinkInterface<webrtc::VideoFrame>> sink) {
+        std::shared_ptr<webrtc::VideoSinkInterface<webrtc::VideoFrame>> sink) {
     _sink = std::move(sink);
 }
 
@@ -387,7 +387,7 @@ void SourceFrameCallbackImpl::setOnPause(std::function<void (bool)> pause) {
 }
 
 void SourceFrameCallbackImpl::setSecondaryOutput(
-        std::shared_ptr<rtc::VideoSinkInterface<webrtc::VideoFrame>> sink) {
+        std::shared_ptr<webrtc::VideoSinkInterface<webrtc::VideoFrame>> sink) {
     _secondarySink = std::move(sink);
 }
 
@@ -476,7 +476,7 @@ void DesktopSourceRenderer::loop() {
         return;
     }
 
-    const auto started = rtc::TimeMillis();
+    const auto started = webrtc::TimeMillis();
     _capturer->CaptureFrame();
     auto delayMs = _delayMs;
     if (_configured) {
@@ -485,7 +485,7 @@ void DesktopSourceRenderer::loop() {
         const auto fps = (limits.maxFps > 0)
             ? std::min(_fps, double(limits.maxFps))
             : _fps;
-        const auto elapsed = double(rtc::TimeMillis() - started);
+        const auto elapsed = double(webrtc::TimeMillis() - started);
         delayMs = std::max(1000. / std::max(fps, 1.) - elapsed, 1.);
     }
     const auto guard = std::weak_ptr<bool>(_timerGuard);
@@ -512,7 +512,7 @@ void DesktopSourceRenderer::setOnPause(std::function<void (bool)> pause) {
 }
 
 void DesktopSourceRenderer::setOutput(
-        std::shared_ptr<rtc::VideoSinkInterface<webrtc::VideoFrame>> sink) {
+        std::shared_ptr<webrtc::VideoSinkInterface<webrtc::VideoFrame>> sink) {
     _callback.setOutput(std::move(sink));
 }
 
@@ -527,7 +527,7 @@ void DesktopSourceRenderer::setQuality(
 }
 
 void DesktopSourceRenderer::setSecondaryOutput(
-        std::shared_ptr<rtc::VideoSinkInterface<webrtc::VideoFrame>> sink) {
+        std::shared_ptr<webrtc::VideoSinkInterface<webrtc::VideoFrame>> sink) {
     _callback.setSecondaryOutput(std::move(sink));
 }
 
@@ -586,7 +586,7 @@ DesktopCaptureSourceHelper::~DesktopCaptureSourceHelper() {
 
 void DesktopCaptureSourceHelper::setOutput(
     std::shared_ptr<
-        rtc::VideoSinkInterface<webrtc::VideoFrame>> sink) const {
+        webrtc::VideoSinkInterface<webrtc::VideoFrame>> sink) const {
     _renderer->scheduler.runAsync([renderer = _renderer, sink] {
         renderer->renderer->setOutput(sink);
     });
@@ -594,7 +594,7 @@ void DesktopCaptureSourceHelper::setOutput(
 
 void DesktopCaptureSourceHelper::setSecondaryOutput(
     std::shared_ptr<
-        rtc::VideoSinkInterface<webrtc::VideoFrame>> sink) const {
+        webrtc::VideoSinkInterface<webrtc::VideoFrame>> sink) const {
 	_renderer->scheduler.runAsync([renderer = _renderer, sink] {
 		renderer->renderer->setSecondaryOutput(sink);
 	});
