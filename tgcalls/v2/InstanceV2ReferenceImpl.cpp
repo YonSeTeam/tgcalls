@@ -1890,6 +1890,13 @@ public:
                             }
                             codecPreferences.push_back(codecCapability.name);
                         }
+                        if (screencastQuality) {
+                            // YonSeGram: the VP9 screen sharing mode caps the
+                            // frame rate at 5 fps, so it goes last.
+                            std::stable_partition(codecPreferences.begin(), codecPreferences.end(), [](std::string const &name) {
+                                return name != webrtc::kVp9CodecName;
+                            });
+                        }
 
                         std::vector<webrtc::RtpCodecCapability> codecCapabilities;
                         for (const auto &name : codecPreferences) {
@@ -2025,7 +2032,7 @@ public:
         // YonSeGram: keep a client-selected screencast codec over the AV1 non-sender pin.
         if (_videoSendIsScreenCapture && _videoCapture) {
             if (const auto impl = GetVideoCaptureAssumingSameThread(_videoCapture.get())) {
-                if (const auto quality = impl->screencastQuality(); quality && !quality->codec.empty()) {
+                if (const auto quality = impl->screencastQuality(); quality && !quality->codec.empty() && !absl::EqualsIgnoreCase(quality->codec, webrtc::kVp9CodecName)) {
                     const auto candidates = VideoSendCodecOverrideCandidates(available, quality->codec);
                     if (!candidates.empty()) {
                         PinVideoSendCodec(candidates, [&](const webrtc::RtpCodec &codec) {

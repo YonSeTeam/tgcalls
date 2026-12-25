@@ -518,6 +518,13 @@ public:
                 codecs.push_back(codec);
             }
         }
+        if (isScreencast) {
+            // YonSeGram: the VP9 screen sharing mode caps the frame rate at
+            // 5 fps, so VP9 is only used when nothing else is negotiated.
+            std::stable_partition(codecs.begin(), codecs.end(), [](webrtc::Codec const &codec) {
+                return codec.name != webrtc::kVp9CodecName;
+            });
+        }
 #ifdef WEBRTC_IOS
         if (isScreencast) {
             // The encoder caps its frame rate by the H264 level, and the device table's level
