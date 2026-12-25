@@ -346,8 +346,15 @@ void NativeNetworkingImpl::resetDtlsSrtpTransport() {
             } else if (server.isTcp) {
                 proto = webrtc::PROTO_TCP;
             }
+            webrtc::SocketAddress address(server.host, server.port);
+            if (server.isTls && !server.hostname.empty() && !address.IsUnresolvedIP()) {
+                // YonSeGram: the relay is reached by IP but named in the TLS handshake (SNI).
+                const webrtc::IPAddress ip = address.ipaddr();
+                address = webrtc::SocketAddress(server.hostname, server.port);
+                address.SetResolvedIP(ip);
+            }
             webrtc::RelayServerConfig relayConfig(
-                webrtc::SocketAddress(server.host, server.port),
+                address,
                 server.login,
                 server.password,
                 proto
