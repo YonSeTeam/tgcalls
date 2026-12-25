@@ -338,7 +338,9 @@ GroupNetworkManager::GroupNetworkManager(
     std::function<void(uint32_t, uint8_t, bool)> audioActivityUpdated,
     bool zeroAudioLevel,
     std::function<void(uint32_t)> anyActivityUpdated,
-    std::shared_ptr<Threads> threads) :
+    std::shared_ptr<Threads> threads,
+    std::vector<RtcServer> turnServers,
+    bool relayOnly) :
 _env(env),
 _threads(std::move(threads)),
 _stateUpdated(std::move(stateUpdated)),
@@ -347,7 +349,9 @@ _dataChannelStateUpdated(dataChannelStateUpdated),
 _dataChannelMessageReceived(dataChannelMessageReceived),
 _audioActivityUpdated(audioActivityUpdated),
 _zeroAudioLevel(zeroAudioLevel),
-_anyActivityUpdated(anyActivityUpdated) {
+_anyActivityUpdated(anyActivityUpdated),
+_turnServers(std::move(turnServers)),
+_relayOnly(relayOnly) {
     assert(_threads->getNetworkThread()->IsCurrent());
 
     _localIceParameters = PeerIceParameters(webrtc::CreateRandomString(webrtc::ICE_UFRAG_LENGTH), webrtc::CreateRandomString(webrtc::ICE_PWD_LENGTH), false);
@@ -399,7 +403,30 @@ void GroupNetworkManager::resetDtlsSrtpTransport() {
     portAllocator->set_flags(flags);
     portAllocator->Initialize();
 
-    portAllocator->SetConfiguration({}, {}, 2, webrtc::NO_PRUNE, _turnCustomizer.get());
+    std::vector<webrtc::RelayServerConfig> turnServers;
+    for (const auto &server : _turnServers) {
+        if (!server.isTurn) {
+            continue;
+        }
+        webrtc::SocketAddress address(server.host, server.port);
+        const webrtc::ProtocolType proto = server.isTls ? webrtc::PROTO_TLS : server.isTcp ? webrtc::PROTO_TCP : webrtc::PROTO_UDP;
+        if (server.isTls && !server.hostname.empty() && !address.IsUnresolvedIP()) {
+            const webrtc::IPAddress ip = address.ipaddr();
+            address = webrtc::SocketAddress(server.hostname, server.port);
+            address.SetResolvedIP(ip);
+        }
+        webrtc::RelayServerConfig relayConfig(address, server.login, server.password, proto);
+        if (server.isTls) {
+            relayConfig.tls_cert_policy = webrtc::TlsCertPolicy::TLS_CERT_POLICY_INSECURE_NO_CHECK;
+        }
+        turnServers.push_back(std::move(relayConfig));
+    }
+    // YonSeGram: relay-only keeps the SFU from ever seeing this device's own address.
+    if (_relayOnly && !turnServers.empty()) {
+        portAllocator->SetCandidateFilter(webrtc::CF_RELAY);
+    }
+
+    portAllocator->SetConfiguration({}, turnServers, 2, webrtc::NO_PRUNE, _turnCustomizer.get());
 
     webrtc::IceTransportInit iceTransportInit(_env);
     iceTransportInit.set_port_allocator(portAllocator.get());

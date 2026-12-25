@@ -193,6 +193,9 @@ struct GroupInstanceDescriptor {
     // engine's PeerConnection counted only in rtc (entering rtc on a ready one reports true at once, leaving rtc
     // reports false). A broadcast player hands over to RTC at it; networkStateUpdated hides CustomImpl's changes in none.
     std::function<void(bool)> rtcConnectivityUpdated;
+    // YonSeGram: TURN relays to reach the SFU through, and whether to use nothing else.
+    std::vector<RtcServer> turnServers;
+    bool relayOnly{false};
 };
 
 template <typename T>
