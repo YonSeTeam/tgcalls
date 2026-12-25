@@ -340,12 +340,25 @@ void NativeNetworkingImpl::resetDtlsSrtpTransport() {
 
     for (auto &server : _rtcServers) {
         if (server.isTurn) {
-            turnServers.push_back(webrtc::RelayServerConfig(
+            webrtc::ProtocolType proto = webrtc::PROTO_UDP;
+            if (server.isTls) {
+                proto = webrtc::PROTO_TLS;
+            } else if (server.isTcp) {
+                proto = webrtc::PROTO_TCP;
+            }
+            webrtc::RelayServerConfig relayConfig(
                 webrtc::SocketAddress(server.host, server.port),
                 server.login,
                 server.password,
-                server.isTcp ? webrtc::PROTO_TCP : webrtc::PROTO_UDP
-            ));
+                proto
+            );
+            if (server.isTls) {
+                // YonSeGram: the server is addressed by IP, not by name, so there is no name to
+                // check the certificate chain against. TLS does not protect the media here (it is
+                // encrypted higher up the stack); it only makes the traffic look like HTTPS.
+                relayConfig.tls_cert_policy = webrtc::TlsCertPolicy::TLS_CERT_POLICY_INSECURE_NO_CHECK;
+            }
+            turnServers.push_back(std::move(relayConfig));
         } else {
             webrtc::SocketAddress stunAddress = webrtc::SocketAddress(server.host, server.port);
             stunServers.insert(stunAddress);
