@@ -44,6 +44,7 @@ public:
     void setVideoSendCodecOverride(std::string const &codecName) override;
     void setVideoSendMaxBitrateKbps(int kbps) override;
     std::string getVideoStatsLine() override;
+    void getVideoStats(std::function<void(VideoStatsSnapshot)> completion) override;
     static std::vector<std::string> GetVersions();
     static int GetConnectionMaxLayer();
 	std::string getLastError() override;

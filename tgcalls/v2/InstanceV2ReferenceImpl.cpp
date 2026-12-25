@@ -40,6 +40,7 @@
 #include "pc/peer_connection_proxy.h"
 #include "api/rtc_event_log/rtc_event_log_factory.h"
 #include "api/stats/rtc_stats_report.h"
+#include "api/stats/rtcstats_objects.h"
 #include "api/enable_media.h"
 #include "p2p/client/basic_port_allocator.h"
 #include "p2p/base/basic_packet_socket_factory.h"
@@ -72,6 +73,8 @@
 #include "platform/darwin/iOS/tgcalls_audio_device_module_ios.h"
 #endif
 #include <algorithm>
+#include <cmath>
+#include <cstring>
 #include <mutex>
 #include <random>
 #include <sstream>
@@ -1137,6 +1140,76 @@ public:
                 }
                 strong->_lastVideoStatsSample = std::move(sample);
             });
+        }).get());
+    }
+
+    void getVideoStats(std::function<void(VideoStatsSnapshot)> completion) {
+        VideoStatsSnapshot result;
+        if (_currentConnectionDescription) {
+            result.localCandidateType = _currentConnectionDescription->local.type;
+            result.localAddress = _currentConnectionDescription->local.address;
+            result.remoteCandidateType = _currentConnectionDescription->remote.type;
+            result.remoteAddress = _currentConnectionDescription->remote.address;
+        }
+        if (!_peerConnection || _isStopped.load()) {
+            completion(std::move(result));
+            return;
+        }
+        const bool hasOutgoingVideo = (_videoCapture != nullptr);
+        _peerConnection->GetStats(webrtc::make_ref_counted<StatsReportCallback>([result = std::move(result), hasOutgoingVideo, completion = std::move(completion)](const webrtc::scoped_refptr<const webrtc::RTCStatsReport> &report) mutable {
+            if (report) {
+                const auto codecName = [&](const std::optional<std::string> &codecId) -> std::string {
+                    if (!codecId) {
+                        return {};
+                    }
+                    const webrtc::RTCStats *stats = report->Get(*codecId);
+                    if (!stats || std::strcmp(stats->type(), webrtc::RTCCodecStats::kType) != 0) {
+                        return {};
+                    }
+                    const auto &codec = stats->cast_to<webrtc::RTCCodecStats>();
+                    if (!codec.mime_type) {
+                        return {};
+                    }
+                    const std::string &mimeType = *codec.mime_type;
+                    const size_t slash = mimeType.find('/');
+                    return slash == std::string::npos ? mimeType : mimeType.substr(slash + 1);
+                };
+                if (hasOutgoingVideo) {
+                    for (const auto *stats : report->GetStatsOfType<webrtc::RTCOutboundRtpStreamStats>()) {
+                        if (!stats->kind || *stats->kind != "video" || !stats->frame_width || *stats->frame_width == 0) {
+                            continue;
+                        }
+                        const int width = int(*stats->frame_width);
+                        const int64_t bytes = stats->bytes_sent ? int64_t(*stats->bytes_sent) : 0;
+                        if (!result.outgoing || width > result.outgoing->width || (width == result.outgoing->width && bytes > result.outgoing->bytes)) {
+                            result.outgoing = VideoStreamStats{
+                                width,
+                                stats->frame_height ? int(*stats->frame_height) : 0,
+                                stats->frames_per_second ? int(std::lround(*stats->frames_per_second)) : 0,
+                                bytes,
+                                codecName(stats->codec_id),
+                            };
+                        }
+                    }
+                }
+                for (const auto *stats : report->GetStatsOfType<webrtc::RTCInboundRtpStreamStats>()) {
+                    if (!stats->kind || *stats->kind != "video" || !stats->frame_width || *stats->frame_width == 0) {
+                        continue;
+                    }
+                    const int width = int(*stats->frame_width);
+                    const int64_t bytes = stats->bytes_received ? int64_t(*stats->bytes_received) : 0;
+                    if (!result.incoming || width > result.incoming->width || (width == result.incoming->width && bytes > result.incoming->bytes)) {
+                        result.incoming = VideoStreamStats{
+                            width,
+                            stats->frame_height ? int(*stats->frame_height) : 0,
+                            stats->frames_per_second ? int(std::lround(*stats->frames_per_second)) : 0,
+                            bytes,
+                            codecName(stats->codec_id),
+                        };
+                    }
+                }
+            }
+            completion(std::move(result));
         }).get());
     }
 
@@ -2680,6 +2753,12 @@ std::string InstanceV2ReferenceImpl::getVideoStatsLine() {
     }
     std::lock_guard<std::mutex> lock(_videoStatsLine->mutex);
     return _videoStatsLine->line;
+}
+
+void InstanceV2ReferenceImpl::getVideoStats(std::function<void(VideoStatsSnapshot)> completion) {
+    _internal->perform([completion = std::move(completion)](InstanceV2ReferenceImplInternal *internal) mutable {
+        internal->getVideoStats(std::move(completion));
+    });
 }
 
 void InstanceV2ReferenceImpl::setInputVolume(float level) {

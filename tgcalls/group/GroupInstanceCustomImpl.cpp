@@ -3501,17 +3501,17 @@ public:
                     return;
                 }
                 const auto &senders = info.aggregated_senders.empty() ? info.senders : info.aggregated_senders;
-                if (senders.empty() || senders.front().send_frame_width <= 0) {
-                    return;
+                for (const auto &sender : senders) {
+                    if (sender.send_frame_width > (result.outgoing ? result.outgoing->width : 0)) {
+                        result.outgoing = VideoStreamStats{
+                            sender.send_frame_width,
+                            sender.send_frame_height,
+                            sender.framerate_sent,
+                            sender.payload_bytes_sent,
+                            sender.codec_name,
+                        };
+                    }
                 }
-                const auto &sender = senders.front();
-                result.outgoing = VideoStreamStats{
-                    sender.send_frame_width,
-                    sender.send_frame_height,
-                    sender.framerate_sent,
-                    sender.payload_bytes_sent,
-                    sender.codec_name,
-                };
             });
         }
         if (!endpointId.empty()) {
