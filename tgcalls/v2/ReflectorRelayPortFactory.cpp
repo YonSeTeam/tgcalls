@@ -6,6 +6,21 @@
 
 namespace tgcalls {
 
+namespace {
+
+// YonSeGram: no customizer for relays that are not Telegram's, so nothing adds
+// the "Telegram " SOFTWARE attribute to their STUN messages.
+void StripExternalTurnCustomizer(webrtc::CreateRelayPortArgs &args, const std::vector<RtcServer> &servers) {
+    for (const auto &server : servers) {
+        if (server.isExternal && args.server_address->address == webrtc::SocketAddress(server.host, server.port)) {
+            args.turn_customizer = nullptr;
+            break;
+        }
+    }
+}
+
+} // namespace
+
 ReflectorRelayPortFactory::ReflectorRelayPortFactory(std::vector<RtcServer> servers, bool standaloneReflectorMode, uint32_t standaloneReflectorRoleId, webrtc::SocketFactory *underlyingSocketFactory, bool resolveRemoteCandidateIp) :
 _servers(servers),
 _standaloneReflectorMode(standaloneReflectorMode),
@@ -41,6 +56,7 @@ std::unique_ptr<webrtc::Port> ReflectorRelayPortFactory::Create(webrtc::CreateRe
         return port;
     } else {
         // TurnPort::Create takes the TLS policy and logging id from args.config itself.
+        StripExternalTurnCustomizer(args, _servers);
         return webrtc::TurnPort::Create(std::move(args), udp_socket);
     }
 }
@@ -68,6 +84,7 @@ std::unique_ptr<webrtc::Port> ReflectorRelayPortFactory::Create(webrtc::CreateRe
         }
         return port;
     } else {
+        StripExternalTurnCustomizer(args, _servers);
         return webrtc::TurnPort::Create(std::move(args), min_port, max_port);
     }
 }
