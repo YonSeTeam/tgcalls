@@ -17,6 +17,8 @@ public:
 	VideoCapturerTrackSource();
 
 	std::shared_ptr<webrtc::VideoSinkInterface<webrtc::VideoFrame>> sink();
+	// YonSeGram: lets the screen capturer follow the encoder adaptation.
+	webrtc::VideoSinkWants wants() const;
 
 	void SetSourceConstraints(double maxFps);
 

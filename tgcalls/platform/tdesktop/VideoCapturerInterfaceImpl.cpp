@@ -9,6 +9,8 @@
 
 #include "pc/video_track_source_proxy.h"
 
+#include <limits>
+
 namespace tgcalls {
 namespace {
 
@@ -134,6 +136,26 @@ void VideoCapturerInterfaceImpl::setOnFatalError(std::function<void()> error) {
 	if (_cameraCapturer) {
 		_cameraCapturer->setOnFatalError(std::move(error));
 	}
+}
+
+void VideoCapturerInterfaceImpl::setScreencastQuality(
+		ScreencastQuality const &quality) {
+#ifndef TGCALLS_UWP_DESKTOP
+	if (!_desktopCapturer) {
+		return;
+	}
+	const auto source = _source;
+	_desktopCapturer->setQuality(quality.maxHeight, quality.fps, [=] {
+		const auto wants = GetInternalSource(source)->wants();
+		const auto limit = [](int value) {
+			return (value < std::numeric_limits<int>::max()) ? value : 0;
+		};
+		return DesktopCaptureLimits{
+			limit(wants.max_pixel_count),
+			limit(wants.max_framerate_fps),
+		};
+	});
+#endif // TGCALLS_UWP_DESKTOP
 }
 
 void VideoCapturerInterfaceImpl::setOnPause(std::function<void(bool)> pause) {

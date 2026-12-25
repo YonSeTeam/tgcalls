@@ -14,6 +14,10 @@ auto VideoCapturerTrackSource::sink()
 	return _broadcaster;
 }
 
+webrtc::VideoSinkWants VideoCapturerTrackSource::wants() const {
+	return _broadcaster->wants();
+}
+
 void VideoCapturerTrackSource::SetSourceConstraints(double maxFps) {
 	_broadcaster->ProcessConstraints(
 		webrtc::VideoTrackSourceConstraints{ 0., maxFps });

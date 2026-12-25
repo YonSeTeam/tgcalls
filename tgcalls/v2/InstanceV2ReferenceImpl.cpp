@@ -71,6 +71,7 @@
 #ifdef WEBRTC_IOS
 #include "platform/darwin/iOS/tgcalls_audio_device_module_ios.h"
 #endif
+#include <algorithm>
 #include <mutex>
 #include <random>
 #include <sstream>
@@ -1840,11 +1841,15 @@ public:
         _outgoingVideoTransceiver = nullptr;
 
         auto videoCaptureImpl = GetVideoCaptureAssumingSameThread(videoCapture.get());
+        // YonSeGram: a shared screen with client settings goes out on the camera track.
+        const auto screencastQuality = (videoCaptureImpl && videoCaptureImpl->isScreenCapture())
+            ? videoCaptureImpl->screencastQuality()
+            : std::nullopt;
         if (videoCaptureImpl) {
             // With kPrivateCallScreenAsVideo a screen capture goes out as the camera does (no
             // separate screencast channel); only its encoding differs, below.
             const bool isScreenCapture = videoCaptureImpl->isScreenCapture();
-            if (!isScreenCapture || kPrivateCallScreenAsVideo) {
+            if (!isScreenCapture || kPrivateCallScreenAsVideo || screencastQuality) {
                 _videoCapture = videoCapture;
 
                 auto videoTrack = _peerConnectionFactory->CreateVideoTrack(videoCaptureImpl->source(), "1");
@@ -1872,6 +1877,10 @@ public:
                             codecPreferences.insert(codecPreferences.begin(), webrtc::kAv1CodecName);
                         }
 #endif
+                        if (screencastQuality && !screencastQuality->codec.empty()) {
+                            codecPreferences.erase(std::remove(codecPreferences.begin(), codecPreferences.end(), screencastQuality->codec), codecPreferences.end());
+                            codecPreferences.insert(codecPreferences.begin(), screencastQuality->codec);
+                        }
 
                         for (const auto &codecCapability : currentCapabilities.codecs) {
                             if (std::find_if(codecPreferences.begin(), codecPreferences.end(), [&](std::string const &value) {
@@ -1913,6 +1922,26 @@ public:
                         }
                         parameters.encodings[0].max_bitrate_bps = videoSendMaxBitrateBps();
                         _outgoingVideoTransceiver->sender()->SetParameters(parameters);
+
+                        if (screencastQuality) {
+                            applyScreencastQuality(*screencastQuality);
+                            const auto weak = std::weak_ptr<InstanceV2ReferenceImplInternal>(shared_from_this());
+                            const auto capture = std::weak_ptr<VideoCaptureInterface>(videoCapture);
+                            videoCaptureImpl->setScreencastQualityUpdated([threads = _threads, weak, capture] {
+                                threads->getMediaThread()->PostTask([=] {
+                                    const auto strong = weak.lock();
+                                    const auto current = capture.lock();
+                                    if (!strong || !current || strong->_videoCapture != current) {
+                                        return;
+                                    }
+                                    const auto impl = GetVideoCaptureAssumingSameThread(current.get());
+                                    const auto quality = impl ? impl->screencastQuality() : std::nullopt;
+                                    if (quality) {
+                                        strong->applyScreencastQuality(*quality);
+                                    }
+                                });
+                            });
+                        }
 
                         _outgoingVideoTrack->set_enabled(true);
                     }
@@ -1992,6 +2021,22 @@ public:
                 return true;
             });
             return;
+        }
+        // YonSeGram: keep a client-selected screencast codec over the AV1 non-sender pin.
+        if (_videoSendIsScreenCapture && _videoCapture) {
+            if (const auto impl = GetVideoCaptureAssumingSameThread(_videoCapture.get())) {
+                if (const auto quality = impl->screencastQuality(); quality && !quality->codec.empty()) {
+                    const auto candidates = VideoSendCodecOverrideCandidates(available, quality->codec);
+                    if (!candidates.empty()) {
+                        PinVideoSendCodec(candidates, [&](const webrtc::RtpCodec &codec) {
+                            return pinVideoSendCodec(codec);
+                        }, [] {
+                            return true;
+                        });
+                        return;
+                    }
+                }
+            }
         }
         PinVideoSendCodec(VideoSendCodecCandidates(available, av1SendAllowed()), [&](const webrtc::RtpCodec &codec) {
             return pinVideoSendCodec(codec);
@@ -2155,6 +2200,29 @@ public:
 #else
         (void)allowed;
 #endif
+    }
+
+    // YonSeGram: limits, degradation and content hint chosen for a shared screen.
+    void applyScreencastQuality(ScreencastQuality const &quality) {
+        if (!_outgoingVideoTransceiver || !_outgoingVideoTrack) {
+            return;
+        }
+        _outgoingVideoTrack->set_content_hint(quality.preferMotion
+            ? webrtc::VideoTrackInterface::ContentHint::kFluid
+            : webrtc::VideoTrackInterface::ContentHint::kDetailed);
+        webrtc::RtpParameters parameters = _outgoingVideoTransceiver->sender()->GetParameters();
+        if (parameters.encodings.empty()) {
+            parameters.encodings.push_back(webrtc::RtpEncodingParameters());
+        }
+        auto &encoding = parameters.encodings[0];
+        encoding.max_framerate = double(std::max(quality.fps, 1));
+        encoding.max_bitrate_bps = (quality.maxBitrateKbps > 0)
+            ? std::optional<int>(quality.maxBitrateKbps * 1000)
+            : std::optional<int>(videoSendMaxBitrateBps());
+        parameters.degradation_preference = quality.preferMotion
+            ? webrtc::DegradationPreference::MAINTAIN_FRAMERATE
+            : webrtc::DegradationPreference::MAINTAIN_RESOLUTION;
+        _outgoingVideoTransceiver->sender()->SetParameters(parameters);
     }
 
     void setRequestedVideoAspect(float aspect) {
