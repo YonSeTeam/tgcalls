@@ -238,6 +238,9 @@ public:
     virtual void setRequestedVideoChannels(std::vector<VideoChannelDescription> &&requestedVideoChannels) = 0;
 
     virtual void getStats(std::function<void(GroupInstanceStats)> completion) = 0;
+    virtual void getVideoStats(std::string const &endpointId, std::function<void(VideoStatsSnapshot)> completion) {
+        completion(VideoStatsSnapshot());
+    }
     virtual void internal_addCustomNetworkEvent(bool isRemoteConnected) = 0;
 
     struct AudioDevice {
