@@ -20,6 +20,7 @@
 
 #include "AudioDeviceHelper.h"
 #include "EncryptedConnection.h"
+#include "ProxyConfig.h"
 #include "VideoCaptureInterfaceImpl.h"
 #include "platform/PlatformInterface.h"
 #include "v2/InstanceNetworking.h"
@@ -485,6 +486,7 @@ CallCoreHost::CallCoreHost(Descriptor &&descriptor, std::shared_ptr<Threads> thr
 _threads(threads),
 _version(descriptor.version),
 _rtcServers(descriptor.rtcServers),
+_proxy(std::move(descriptor.proxy)),
 _enableP2P(descriptor.config.enableP2P),
 _encryptionKey(std::move(descriptor.encryptionKey)),
 _customParameters(descriptor.config.customParameters),
@@ -635,7 +637,7 @@ void CallCoreHost::start() {
     const std::string configJson = json11::Json(json11::Json::object{
         {"abiVersion", 1},
         {"isOutgoing", _encryptionKey.isOutgoing},
-        {"enableP2P", _enableP2P},
+        {"enableP2P", shouldUseAllIceTransports(_enableP2P, static_cast<bool>(_proxy))},
         {"customParameters", _customParameters},
         {"rtcServers", std::move(rtcServers)},
     }).dump();
@@ -920,10 +922,14 @@ void CallCoreHost::executePcCreate(json11::Json const &command) {
         }
     }
 
+    if (_proxy) {
+        applyProxyToPortAllocator(portAllocator.get(), *_proxy);
+    }
+
     peerConnectionDependencies.allocator = std::move(portAllocator);
 
     webrtc::PeerConnectionInterface::RTCConfiguration peerConnectionConfiguration;
-    if (coreStringField(command, "iceTransportsType") == "all") {
+    if (shouldUseAllIceTransports(coreStringField(command, "iceTransportsType") == "all", static_cast<bool>(_proxy))) {
         peerConnectionConfiguration.type = webrtc::PeerConnectionInterface::IceTransportsType::kAll;
     } else {
         peerConnectionConfiguration.type = webrtc::PeerConnectionInterface::IceTransportsType::kRelay;
@@ -938,14 +944,43 @@ void CallCoreHost::executePcCreate(json11::Json const &command) {
     peerConnectionConfiguration.audio_jitter_buffer_fast_accelerate = true;
     peerConnectionConfiguration.prioritize_most_likely_ice_candidate_pairs = true;
 
+    std::set<std::string> seenServerUrls;
     for (const auto &server : command["iceServers"].array_items()) {
         webrtc::PeerConnectionInterface::IceServer mappedServer;
         for (const auto &url : server["urls"].array_items()) {
-            mappedServer.urls.push_back(url.string_value());
+            const auto urlStr = url.string_value();
+            if (_proxy && urlStr.rfind("stun:", 0) == 0) {
+                continue;
+            }
+            seenServerUrls.insert(urlStr);
+            mappedServer.urls.push_back(urlStr);
+        }
+        if (mappedServer.urls.empty()) {
+            continue;
         }
         mappedServer.username = coreStringField(server, "username");
         mappedServer.password = coreStringField(server, "password");
         peerConnectionConfiguration.servers.push_back(mappedServer);
+    }
+
+    if (_proxy) {
+        for (const auto &server : _rtcServers) {
+            if (!server.isTcp || !server.isTurn) {
+                continue;
+            }
+            if (server.host.empty() || server.login.empty() || server.password.empty()) {
+                continue;
+            }
+            rtc::SocketAddress address(server.host, server.port);
+            const std::string turnUrl = buildTurnServerUrl(address, server.port, true);
+            if (seenServerUrls.insert(turnUrl).second) {
+                webrtc::PeerConnectionInterface::IceServer mappedServer;
+                mappedServer.urls.push_back(turnUrl);
+                mappedServer.username = server.login;
+                mappedServer.password = server.password;
+                peerConnectionConfiguration.servers.push_back(std::move(mappedServer));
+            }
+        }
     }
 
     if (getCustomParameterBool(_parsedCustomParameters, "network_use_mtproto")) {
@@ -1006,9 +1041,11 @@ void CallCoreHost::executeSetConfiguration(json11::Json const &command) {
     // host chose at pc_create (sdp semantics, bundle policy, ...) survive.
     auto configuration = _peerConnection->GetConfiguration();
     if (command["iceTransportsType"].is_string()) {
-        configuration.type = (coreStringField(command, "iceTransportsType") == "all")
+        configuration.type = shouldUseAllIceTransports(coreStringField(command, "iceTransportsType") == "all", static_cast<bool>(_proxy))
             ? webrtc::PeerConnectionInterface::IceTransportsType::kAll
             : webrtc::PeerConnectionInterface::IceTransportsType::kRelay;
+    } else if (_proxy) {
+        configuration.type = webrtc::PeerConnectionInterface::IceTransportsType::kRelay;
     }
     if (command["candidatePoolSize"].is_number()) {
         configuration.ice_candidate_pool_size = (int)command["candidatePoolSize"].number_value();

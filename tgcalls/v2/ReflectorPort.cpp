@@ -24,6 +24,7 @@
 #include "rtc_base/byte_order.h"
 
 #include "RawTcpSocket.h"
+#include "v2/Socks5Socket.h"
 
 namespace tgcalls {
 
@@ -65,23 +66,47 @@ rtc::AsyncPacketSocket *CreateClientRawTcpSocket(
                                               const rtc::ProxyInfo& proxy_info,
                                               const std::string& user_agent,
                                               const rtc::PacketSocketTcpOptions& tcp_options) {
+    if (proxy_info.type != rtc::PROXY_NONE && proxy_info.type != rtc::PROXY_SOCKS5) {
+        RTC_LOG(LS_ERROR) << "Unsupported proxy type for raw TCP reflector socket: "
+                          << static_cast<int>(proxy_info.type);
+        return NULL;
+    }
+
+    const bool use_socks5 = (proxy_info.type == rtc::PROXY_SOCKS5);
+    if (use_socks5) {
+        if (proxy_info.address.port() == 0 ||
+            (proxy_info.address.IsUnresolvedIP() && proxy_info.address.hostname().empty())) {
+            RTC_LOG(LS_ERROR) << "Invalid SOCKS5 proxy address for raw TCP reflector socket";
+            return NULL;
+        }
+    }
+
+    int socket_family = local_address.family();
+    if (use_socks5 && proxy_info.address.family() != AF_UNSPEC) {
+        socket_family = proxy_info.address.family();
+    } else if (socket_family == AF_UNSPEC && remote_address.family() != AF_UNSPEC) {
+        socket_family = remote_address.family();
+    }
+
     rtc::Socket* socket =
-    socket_factory_->CreateSocket(local_address.family(), SOCK_STREAM);
+    socket_factory_->CreateSocket(socket_family, SOCK_STREAM);
     if (!socket) {
         return NULL;
     }
     
-    if (BindSocket(socket, local_address, 0, 0) < 0) {
-        // Allow BindSocket to fail if we're binding to the ANY address, since this
-        // is mostly redundant in the first place. The socket will be bound when we
-        // call Connect() instead.
-        if (local_address.IsAnyIP()) {
-            RTC_LOG(LS_WARNING) << "TCP bind failed with error " << socket->GetError()
-            << "; ignoring since socket is using 'any' address.";
-        } else {
-            RTC_LOG(LS_ERROR) << "TCP bind failed with error " << socket->GetError();
-            delete socket;
-            return NULL;
+    if (!use_socks5 || local_address.family() == socket_family) {
+        if (BindSocket(socket, local_address, 0, 0) < 0) {
+            // Allow BindSocket to fail if we're binding to the ANY address, since this
+            // is mostly redundant in the first place. The socket will be bound when we
+            // call Connect() instead.
+            if (local_address.IsAnyIP()) {
+                RTC_LOG(LS_WARNING) << "TCP bind failed with error " << socket->GetError()
+                << "; ignoring since socket is using 'any' address.";
+            } else {
+                RTC_LOG(LS_ERROR) << "TCP bind failed with error " << socket->GetError();
+                delete socket;
+                return NULL;
+            }
         }
     }
     
@@ -93,6 +118,25 @@ rtc::AsyncPacketSocket *CreateClientRawTcpSocket(
     if (socket->SetOption(rtc::Socket::OPT_NODELAY, 1) != 0) {
         RTC_LOG(LS_ERROR) << "Setting TCP_NODELAY option failed with error "
         << socket->GetError();
+    }
+
+    if (use_socks5) {
+        std::string password;
+        const size_t password_len = proxy_info.password.GetLength();
+        if (password_len > 0) {
+            password.resize(password_len);
+            proxy_info.password.CopyTo(&password[0], false);
+        }
+
+        auto* socks_socket = new Socks5ClientSocket(
+            socket, remote_address, proxy_info.username, password);
+        if (socks_socket->Connect(proxy_info.address) < 0) {
+            RTC_LOG(LS_ERROR) << "SOCKS5 proxy connect failed with error "
+                              << socks_socket->GetError();
+            delete socks_socket;
+            return NULL;
+        }
+        return new rtc::RawTcpSocket(socks_socket);
     }
     
     if (socket->Connect(remote_address) < 0) {
@@ -815,6 +859,27 @@ bool ReflectorPort::SupportsProtocol(absl::string_view protocol) const {
 }
 
 void ReflectorPort::ResolveTurnAddress(const rtc::SocketAddress& address) {
+    if (proxy().type == rtc::PROXY_SOCKS5) {
+        if (server_address_.proto == cricket::PROTO_TCP ||
+            server_address_.proto == cricket::PROTO_TLS) {
+            RTC_LOG(LS_INFO) << ToString()
+            << ": Bypassing local DNS lookup for "
+            << address.ToSensitiveString()
+            << " because SOCKS5 proxy is configured.";
+            attempted_server_addresses_.insert(server_address_.address);
+            if (!CreateReflectorClientSocket()) {
+                OnAllocateError(cricket::SERVER_NOT_REACHABLE_ERROR,
+                                "Failed to create proxied REFLECTOR client socket.");
+            }
+        } else {
+            RTC_LOG(LS_WARNING) << ToString()
+            << ": Refusing local DNS lookup for non-TCP reflector while SOCKS5 proxy is active.";
+            OnAllocateError(cricket::SERVER_NOT_REACHABLE_ERROR,
+                            "Local DNS lookup disabled when SOCKS5 proxy is active.");
+        }
+        return;
+    }
+
     if (resolver_)
         return;
 

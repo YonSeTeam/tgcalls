@@ -12,6 +12,7 @@
 #include "api/jsep_ice_candidate.h"
 #include "rtc_base/network_monitor_factory.h"
 
+#include "ProxyConfig.h"
 #include "TurnCustomizerImpl.h"
 #include "platform/PlatformInterface.h"
 
@@ -26,41 +27,6 @@ extern "C" {
 } // extern "C"
 
 namespace tgcalls {
-
-class TgCallsCryptStringImpl : public rtc::CryptStringImpl {
-public:
-    TgCallsCryptStringImpl(std::string const &value) :
-    _value(value) {
-    }
-    
-    virtual ~TgCallsCryptStringImpl() override {
-    }
-    
-    virtual size_t GetLength() const override {
-        return _value.size();
-    }
-    
-    virtual void CopyTo(char* dest, bool nullterminate) const override {
-        memcpy(dest, _value.data(), _value.size());
-        if (nullterminate) {
-            dest[_value.size()] = 0;
-        }
-    }
-    virtual std::string UrlEncode() const override {
-        return _value;
-    }
-    virtual CryptStringImpl* Copy() const override {
-        return new TgCallsCryptStringImpl(_value);
-    }
-    
-    virtual void CopyRawTo(std::vector<unsigned char>* dest) const override {
-        dest->resize(_value.size());
-        memcpy(dest->data(), _value.data(), _value.size());
-    }
-    
-private:
-    std::string _value;
-};
 
 NetworkManager::NetworkManager(
 	rtc::Thread *thread,
@@ -140,23 +106,17 @@ void NetworkManager::start() {
     
     _portAllocator->set_step_delay(cricket::kMinimumStepDelay);
     
-    if (_proxy) {
-        rtc::ProxyInfo proxyInfo;
-        proxyInfo.type = rtc::ProxyType::PROXY_SOCKS5;
-        proxyInfo.address = rtc::SocketAddress(_proxy->host, _proxy->port);
-        proxyInfo.username = _proxy->login;
-        proxyInfo.password = rtc::CryptString(TgCallsCryptStringImpl(_proxy->password));
-        _portAllocator->set_proxy("t/1.0", proxyInfo);
-    }
-    
     _portAllocator->set_flags(flags);
+    if (_proxy) {
+        applyProxyToPortAllocator(_portAllocator.get(), *_proxy);
+    }
     _portAllocator->Initialize();
 
     cricket::ServerAddresses stunServers;
     std::vector<cricket::RelayServerConfig> turnServers;
 
     for (auto &server : _rtcServers) {
-        if (server.isTcp) {
+        if (server.isTcp && (!_proxy || !server.isTurn)) {
             continue;
         }
         
@@ -165,9 +125,9 @@ void NetworkManager::start() {
                 rtc::SocketAddress(server.host, server.port),
                 server.login,
                 server.password,
-                cricket::PROTO_UDP
+                server.isTcp ? cricket::PROTO_TCP : cricket::PROTO_UDP
             ));
-        } else {
+        } else if (!_proxy) {
             rtc::SocketAddress stunAddress = rtc::SocketAddress(server.host, server.port);
             stunServers.insert(stunAddress);
         }
@@ -308,6 +268,9 @@ void NetworkManager::checkConnectionTimeout() {
 
 void NetworkManager::candidateGathered(cricket::IceTransportInternal *transport, const cricket::Candidate &candidate) {
 	assert(_thread->IsCurrent());
+	if (!shouldAllowCandidateWithProxy(candidate, static_cast<bool>(_proxy))) {
+		return;
+	}
 	_sendSignalingMessage({ CandidatesListMessage{ { 1, candidate }, _localIceParameters } });
 }
 
