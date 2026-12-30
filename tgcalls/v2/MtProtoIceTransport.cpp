@@ -106,15 +106,12 @@ void MtProtoIceTransport::onInnerReceivingState(rtc::PacketTransportInternal *) 
 }
 
 void MtProtoIceTransport::onInnerReadPacket(rtc::PacketTransportInternal *, const char *data, size_t size, const int64_t &timestamp, int) {
-    if (const auto packet = _transportEncryption->handleIncomingRawPacket(data, size)) {
-        processReadPacket(packet.value().main.message, timestamp);
-        for (const auto &additional : packet.value().additional) {
-            processReadPacket(additional.message, timestamp);
-        }
-    }
+    _transportEncryption->handleIncomingRawPacketView(data, size, [this, timestamp](rtc::ArrayView<const uint8_t> message) {
+        processReadPacket(message, timestamp);
+    });
 }
 
-void MtProtoIceTransport::processReadPacket(rtc::CopyOnWriteBuffer const &data, int64_t timestamp) {
+void MtProtoIceTransport::processReadPacket(rtc::ArrayView<const uint8_t> data, int64_t timestamp) {
     // ALWAYS emit flags == 0: DtlsTransport::OnReadPacket DCHECKs it
     // (dtls_transport.cc:599) and would abort a -c dbg build otherwise.
     //
@@ -126,11 +123,11 @@ void MtProtoIceTransport::processReadPacket(rtc::CopyOnWriteBuffer const &data, 
         uint32_t header = 0;
         memcpy(&header, data.data(), 4);
         if (header == kSctpMagic) {
-            SignalReadPacket(this, (const char *)(data.data() + 4), data.size() - 4, timestamp, 0);
+            SignalReadPacket(this, reinterpret_cast<const char *>(data.data() + 4), data.size() - 4, timestamp, 0);
             return;
         }
     }
-    SignalReadPacket(this, (const char *)data.data(), data.size(), timestamp, 0);
+    SignalReadPacket(this, reinterpret_cast<const char *>(data.data()), data.size(), timestamp, 0);
 }
 
 void MtProtoIceTransport::onInnerSentPacket(rtc::PacketTransportInternal *, const rtc::SentPacket &packet) {
@@ -196,15 +193,18 @@ int MtProtoIceTransport::SendPacket(const char *data, size_t len, const rtc::Pac
     const auto packetType = cricket::InferRtpPacketType(rtc::MakeArrayView(data, len));
     const bool isRtp = (packetType != cricket::RtpPacketType::kUnknown);
 
-    rtc::CopyOnWriteBuffer buffer;
-    if (!isRtp) {
-        uint32_t magic = kSctpMagic;
-        buffer.AppendData((const unsigned char *)&magic, 4);
-    }
-    buffer.AppendData((const unsigned char *)data, len);
+    const uint32_t magic = kSctpMagic;
+    const auto prefix = isRtp
+        ? rtc::ArrayView<const uint8_t>()
+        : rtc::ArrayView<const uint8_t>(reinterpret_cast<const uint8_t *>(&magic), sizeof(magic));
+    const auto payload = rtc::ArrayView<const uint8_t>(reinterpret_cast<const uint8_t *>(data), len);
 
-    if (const auto encryptedPacket = _transportEncryption->prepareForSendingRawMessage(buffer, false)) {
-        return _inner->SendPacket((const char *)encryptedPacket->bytes.data(), encryptedPacket->bytes.size(), options, 0);
+    if (const auto encryptedPacket = _transportEncryption->prepareForSendingRawMessageView(payload, prefix)) {
+        return _inner->SendPacket(
+            reinterpret_cast<const char *>(encryptedPacket->data()),
+            encryptedPacket->size(),
+            options,
+            0);
     }
     return 0;
 }

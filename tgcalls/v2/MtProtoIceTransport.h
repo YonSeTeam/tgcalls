@@ -5,6 +5,7 @@
 #include <string>
 
 #include "Instance.h"
+#include "api/array_view.h"
 #include "api/ice_transport_interface.h"
 #include "p2p/base/ice_transport_internal.h"
 
@@ -83,7 +84,7 @@ private:
     void onInnerIceTransportStateChanged(cricket::IceTransportInternal *transport);
     void onInnerDestroyed(cricket::IceTransportInternal *transport);
 
-    void processReadPacket(rtc::CopyOnWriteBuffer const &data, int64_t timestamp);
+    void processReadPacket(rtc::ArrayView<const uint8_t> data, int64_t timestamp);
 
     std::unique_ptr<cricket::IceTransportInternal> _inner;
     std::unique_ptr<EncryptedConnection> _transportEncryption;
