@@ -41,11 +41,13 @@
 #endif
 
 #include "group/GroupJoinPayloadInternal.h"
+#include "group/GroupProxyConfig.h"
 
 #include "third-party/json11.hpp"
 
 #include <algorithm>
 #include <cmath>
+#include <cstring>
 #include <map>
 #include <set>
 #include <sstream>
@@ -53,6 +55,42 @@
 namespace tgcalls {
 
 namespace {
+
+class GroupRefCryptStringImpl : public rtc::CryptStringImpl {
+public:
+    explicit GroupRefCryptStringImpl(std::string const &value) :
+    _value(value) {
+    }
+
+    ~GroupRefCryptStringImpl() override = default;
+
+    size_t GetLength() const override {
+        return _value.size();
+    }
+
+    void CopyTo(char *dest, bool nullterminate) const override {
+        memcpy(dest, _value.data(), _value.size());
+        if (nullterminate) {
+            dest[_value.size()] = 0;
+        }
+    }
+
+    std::string UrlEncode() const override {
+        return _value;
+    }
+
+    CryptStringImpl *Copy() const override {
+        return new GroupRefCryptStringImpl(_value);
+    }
+
+    void CopyRawTo(std::vector<unsigned char> *dest) const override {
+        dest->resize(_value.size());
+        memcpy(dest->data(), _value.data(), _value.size());
+    }
+
+private:
+    std::string _value;
+};
 
 // SFU JSON uses RFC 5245 ICE candidate type names ("host", "srflx", "prflx",
 // "relay"). cricket::Candidate stores its type using WebRTC-internal names
@@ -411,6 +449,7 @@ public:
         , _getVideoSource(std::move(descriptor.getVideoSource))
         , _dataChannelMessageReceived(std::move(descriptor.dataChannelMessageReceived))
         , _minOutgoingVideoBitrateKbit(descriptor.minOutgoingVideoBitrateKbit)
+        , _proxy(std::move(descriptor.proxy))
     {
     }
 
@@ -565,7 +604,34 @@ public:
         _networkMonitorFactory = PlatformInterface::SharedInstance()->createNetworkMonitorFactory();
         _socketFactory = std::make_unique<rtc::BasicPacketSocketFactory>(_threads->getNetworkThread()->socketserver());
         _networkManager = std::make_unique<rtc::BasicNetworkManager>(_networkMonitorFactory.get(), _threads->getNetworkThread()->socketserver());
-        pcDeps.allocator = std::make_unique<cricket::BasicPortAllocator>(_networkManager.get(), _socketFactory.get());
+        auto portAllocator = std::make_unique<cricket::BasicPortAllocator>(_networkManager.get(), _socketFactory.get());
+        if (_proxy) {
+            const GroupProxyBitmasks proxyMasks{
+                cricket::PORTALLOCATOR_DISABLE_UDP,
+                cricket::PORTALLOCATOR_DISABLE_STUN,
+                cricket::PORTALLOCATOR_DISABLE_ADAPTER_ENUMERATION,
+                cricket::CF_HOST,
+                cricket::CF_REFLEXIVE,
+            };
+            const GroupProxyPolicy proxyPolicy = applyGroupProxyToPortAllocator(
+                portAllocator.get(),
+                _proxy.get(),
+                portAllocator->flags(),
+                hasTurnRelayServers(config.servers),
+                proxyMasks,
+                [](Proxy const &proxy) {
+                    rtc::ProxyInfo proxyInfo;
+                    proxyInfo.type = rtc::ProxyType::PROXY_SOCKS5;
+                    proxyInfo.address = rtc::SocketAddress(proxy.host, proxy.port);
+                    proxyInfo.username = proxy.login;
+                    proxyInfo.password = rtc::CryptString(GroupRefCryptStringImpl(proxy.password));
+                    return proxyInfo;
+                });
+            if (proxyPolicy.forceRelayIceTransport) {
+                config.type = webrtc::PeerConnectionInterface::IceTransportsType::kRelay;
+            }
+        }
+        pcDeps.allocator = std::move(portAllocator);
 
         auto pcOrError = _peerConnectionFactory->CreatePeerConnectionOrError(config, std::move(pcDeps));
         if (!pcOrError.ok()) {
@@ -1859,6 +1925,7 @@ private:
     std::unique_ptr<rtc::NetworkMonitorFactory> _networkMonitorFactory;
     std::unique_ptr<rtc::BasicPacketSocketFactory> _socketFactory;
     std::unique_ptr<rtc::BasicNetworkManager> _networkManager;
+    std::unique_ptr<Proxy> _proxy;
 
     // Audio.
     webrtc::scoped_refptr<webrtc::AudioTrackInterface> _outgoingAudioTrack;
