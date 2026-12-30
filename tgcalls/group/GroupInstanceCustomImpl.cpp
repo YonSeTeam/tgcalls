@@ -77,6 +77,7 @@
 #include "FieldTrialsConfig.h"
 
 #include "third-party/json11.hpp"
+#include "utils/SignalingLogSummary.h"
 
 #include "common_video/h264/h264_common.h"
 #include "common_video/h264/h264_bitstream_parser.h"
@@ -3830,7 +3831,7 @@ public:
     }
 
     void setJoinResponsePayload(std::string const &payload) {
-        RTC_LOG(LS_INFO) << formatTimestampMillis(rtc::TimeMillis()) << ": " << "setJoinResponsePayload: " << payload;
+        RTC_LOG(LS_INFO) << formatTimestampMillis(rtc::TimeMillis()) << ": " << "setJoinResponsePayload: " << formatSignalingPayloadForLog(payload);
 
         auto parsedPayload = GroupJoinResponsePayload::parse(payload);
         if (!parsedPayload) {
@@ -4515,7 +4516,11 @@ GroupInstanceCustomImpl::GroupInstanceCustomImpl(GroupInstanceDescriptor &&descr
     } else {
         rtc::LogMessage::SetLogToStderr(false);
     }
+#if defined(DEBUG) || defined(TGCALLS_LOG_SENSITIVE_SIGNALING)
     rtc::LogMessage::LogToDebug(rtc::LS_INFO);
+#else
+    rtc::LogMessage::LogToDebug(rtc::LS_WARNING);
+#endif
     if (_logSink) {
         rtc::LogMessage::AddLogToStream(_logSink.get(), rtc::LS_INFO);
     }

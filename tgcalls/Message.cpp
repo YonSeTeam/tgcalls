@@ -84,7 +84,11 @@ bool Deserialize(cricket::Candidate &to, rtc::ByteBufferReader &from) {
 	}
 	webrtc::JsepIceCandidate parseCandidate{ std::string(), 0 };
 	if (!parseCandidate.Initialize(candidate, nullptr)) {
+#if defined(TGCALLS_LOG_SENSITIVE_SIGNALING)
 		RTC_LOG(LS_ERROR) << "Could not parse candidate: " << candidate;
+#else
+		RTC_LOG(LS_ERROR) << "Could not parse candidate (" << candidate.size() << " bytes)";
+#endif
 		return false;
 	}
 	to = parseCandidate.candidate();

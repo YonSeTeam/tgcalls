@@ -1,6 +1,7 @@
 #include "v2wasm/ReferenceCallCore.h"
 #include "v2wasm/CallCoreABI.h"
 #include "v2wasm/CoreBase64.h"
+#include "utils/SignalingLogSummary.h"
 
 #include <algorithm>
 #include <memory>
@@ -39,9 +40,10 @@ _emit(std::move(emit)) {
         this->emit({ {"@type", "signaling_send_packet"}, {"packetB64", base64Encode(packet)} });
     };
     framingDelegate.deliverMessage = [this](std::string &&message) {
-        // Load-bearing log line (P1/P2 wire diffs); stock counterpart logs
-        // outbound only, this one aids debugging.
-        emitLog("signaling in: " + message);
+        // Load-bearing log line (P1/P2 wire diffs when built with
+        // TGCALLS_LOG_SENSITIVE_SIGNALING); stock counterpart logs outbound
+        // only, this one aids debugging.
+        emitLog("signaling in: " + formatSignalingPayloadForLog(message));
         handleSignalingData(message);
     };
     framingDelegate.log = [this](std::string const &line) {
@@ -352,9 +354,10 @@ void ReferenceCallCore::requestSetLocalDescription() {
 void ReferenceCallCore::sendSignalingMessage(json11::Json::object &&message) {
     mungeOutgoingSignalingMessage(message);
     const std::string data = json11::Json(std::move(message)).dump();
-    // Load-bearing log line: the P1/P2 wire diffs key on it (the stock
-    // counterpart is InstanceV2ReferenceImpl's "sendSignalingMessage: ").
-    emitLog("signaling out: " + data);
+    // Load-bearing log line: the P1/P2 wire diffs key on it when built with
+    // TGCALLS_LOG_SENSITIVE_SIGNALING (the stock counterpart is
+    // InstanceV2ReferenceImpl's "sendSignalingMessage: ").
+    emitLog("signaling out: " + formatSignalingPayloadForLog(data));
     _framing->sendMessage(data);
 }
 

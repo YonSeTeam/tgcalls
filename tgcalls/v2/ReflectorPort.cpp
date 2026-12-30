@@ -321,7 +321,7 @@ void ReflectorPort::SendReflectorHello() {
 
     RTC_LOG(LS_WARNING)
     << ToString()
-    << ": REFLECTOR sending ping to " << server_address_.address.ToString();
+    << ": REFLECTOR sending ping to " << server_address_.address.ToSensitiveString();
 
     if (server_address_.proto == cricket::PROTO_TCP) {
         rtc::ByteBufferWriter bufferWriter;
@@ -491,7 +491,7 @@ void ReflectorPort::OnSocketConnect(rtc::AsyncPacketSocket* socket) {
 
         RTC_LOG(LS_INFO)
         << ToString()
-        << ": REFLECTOR " << server_address_.address.ToString() << " is now ready";
+        << ": REFLECTOR " << server_address_.address.ToSensitiveString() << " is now ready";
         
         const auto ipFormat = "reflector-" + std::to_string((uint32_t)serverId_) + "-" + std::to_string(randomTag_) + ".reflector";
         rtc::SocketAddress candidateAddress(ipFormat, server_address_.address.port());
@@ -627,7 +627,7 @@ int ReflectorPort::SendTo(const void* data,
         if (!absl::StartsWith(syntheticHostname, prefixFormat) || !absl::EndsWith(syntheticHostname, suffixFormat)) {
             RTC_LOG(LS_ERROR) << ToString()
             << ": Discarding SendTo request with destination "
-            << addr.ToString();
+            << addr.ToSensitiveString();
 
             return -1;
         }
@@ -641,7 +641,7 @@ int ReflectorPort::SendTo(const void* data,
         if (resolvedPeerTag == 0) {
             RTC_LOG(LS_ERROR) << ToString()
             << ": Discarding SendTo request with destination "
-            << addr.ToString() << " (could not parse peer tag)";
+            << addr.ToSensitiveString() << " (could not parse peer tag)";
 
             return -1;
         }
@@ -732,7 +732,7 @@ bool ReflectorPort::HandleIncomingPacket(rtc::AsyncPacketSocket* socket, rtc::Re
 
         RTC_LOG(LS_INFO)
         << ToString()
-        << ": REFLECTOR " << server_address_.address.ToString() << " is now ready";
+        << ": REFLECTOR " << server_address_.address.ToSensitiveString() << " is now ready";
         
         const auto ipFormat = "reflector-" + std::to_string((uint32_t)serverId_) + "-" + std::to_string(randomTag_) + ".reflector";
         rtc::SocketAddress candidateAddress(ipFormat, server_address_.address.port());

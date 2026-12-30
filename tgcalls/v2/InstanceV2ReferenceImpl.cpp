@@ -70,6 +70,7 @@
 
 #include "third-party/json11.hpp"
 #include "utils/gzip.h"
+#include "utils/SignalingLogSummary.h"
 
 namespace tgcalls {
 namespace {
@@ -890,7 +891,7 @@ public:
     }
 
     void sendRawSignalingMessage(std::vector<uint8_t> const &data) {
-        RTC_LOG(LS_INFO) << "sendSignalingMessage: " << std::string(data.begin(), data.end());
+        RTC_LOG(LS_INFO) << "sendSignalingMessage: " << formatSignalingPayloadForLog(data);
 
         if (_signalingConnection && _signalingEncryptedConnection) {
             switch (_signalingProtocolVersion) {
@@ -1217,7 +1218,7 @@ public:
     }
 
     void processSignalingData(const std::vector<uint8_t> &data) {
-        RTC_LOG(LS_INFO) << "processSignalingData: " << std::string(data.begin(), data.end());
+        RTC_LOG(LS_INFO) << "processSignalingData: " << formatSignalingPayloadForLog(data);
 
         std::string parsingError;
         auto json = json11::Json::parse(std::string(data.begin(), data.end()), parsingError);
@@ -1450,7 +1451,7 @@ public:
             std::string message(buffer.data.data(), buffer.data.data() + buffer.data.size());
 
             if (!buffer.binary) {
-                RTC_LOG(LS_INFO) << "dataChannelMessage received: " << message;
+                RTC_LOG(LS_INFO) << "dataChannelMessage received: " << formatSignalingPayloadForLog(message);
                 std::vector<uint8_t> data(message.begin(), message.end());
                 strong->processSignalingData(data);
             } else {
@@ -1490,14 +1491,14 @@ public:
         }
         auto data = message.serialize();
         std::string stringData(data.begin(), data.end());
-        RTC_LOG(LS_INFO) << "sendDataChannelMessage: " << stringData;
+        RTC_LOG(LS_INFO) << "sendDataChannelMessage: " << formatSignalingPayloadForLog(stringData);
         if (_dataChannel) {
             _dataChannel->Send(webrtc::DataBuffer(stringData));
         }
     }
 
     void onDataChannelMessage(std::string const &message) {
-        RTC_LOG(LS_INFO) << "dataChannelMessage received: " << message;
+        RTC_LOG(LS_INFO) << "dataChannelMessage received: " << formatSignalingPayloadForLog(message);
         std::vector<uint8_t> data(message.begin(), message.end());
         processSignalingData(data);
     }
@@ -1914,7 +1915,11 @@ InstanceV2ReferenceImpl::InstanceV2ReferenceImpl(Descriptor &&descriptor) {
     if (descriptor.config.logPath.data.size() != 0) {
         _logSink = std::make_unique<LogSinkImpl>(descriptor.config.logPath);
     }
+#if defined(DEBUG) || defined(TGCALLS_LOG_SENSITIVE_SIGNALING)
     rtc::LogMessage::LogToDebug(rtc::LS_INFO);
+#else
+    rtc::LogMessage::LogToDebug(rtc::LS_WARNING);
+#endif
     rtc::LogMessage::SetLogToStderr(false);
     if (_logSink) {
         rtc::LogMessage::AddLogToStream(_logSink.get(), rtc::LS_INFO);
