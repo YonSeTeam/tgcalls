@@ -1,4 +1,7 @@
 #include "group/GroupNetworkManager.h"
+#include "group/GroupProxyConfig.h"
+
+#include <cstring>
 
 #include "p2p/base/basic_packet_socket_factory.h"
 #include "p2p/client/basic_port_allocator.h"
@@ -23,6 +26,46 @@
 #include "modules/rtp_rtcp/source/rtp_header_extensions.h"
 
 namespace tgcalls {
+
+namespace {
+
+class GroupCryptStringImpl : public rtc::CryptStringImpl {
+public:
+    explicit GroupCryptStringImpl(std::string const &value) :
+    _value(value) {
+    }
+
+    ~GroupCryptStringImpl() override = default;
+
+    size_t GetLength() const override {
+        return _value.size();
+    }
+
+    void CopyTo(char *dest, bool nullterminate) const override {
+        memcpy(dest, _value.data(), _value.size());
+        if (nullterminate) {
+            dest[_value.size()] = 0;
+        }
+    }
+
+    std::string UrlEncode() const override {
+        return _value;
+    }
+
+    CryptStringImpl *Copy() const override {
+        return new GroupCryptStringImpl(_value);
+    }
+
+    void CopyRawTo(std::vector<unsigned char> *dest) const override {
+        dest->resize(_value.size());
+        memcpy(dest->data(), _value.data(), _value.size());
+    }
+
+private:
+    std::string _value;
+};
+
+} // namespace
 
 enum {
     kRtcpExpectedVersion = 2,
@@ -335,7 +378,8 @@ GroupNetworkManager::GroupNetworkManager(
     std::function<void(uint32_t, uint8_t, bool)> audioActivityUpdated,
     bool zeroAudioLevel,
     std::function<void(uint32_t)> anyActivityUpdated,
-    std::shared_ptr<Threads> threads) :
+    std::shared_ptr<Threads> threads,
+    std::unique_ptr<Proxy> proxy) :
 _threads(std::move(threads)),
 _stateUpdated(std::move(stateUpdated)),
 _unknownSsrcPacketReceived(std::move(unknownSsrcPacketReceived)),
@@ -343,7 +387,8 @@ _dataChannelStateUpdated(dataChannelStateUpdated),
 _dataChannelMessageReceived(dataChannelMessageReceived),
 _audioActivityUpdated(audioActivityUpdated),
 _zeroAudioLevel(zeroAudioLevel),
-_anyActivityUpdated(anyActivityUpdated) {
+_anyActivityUpdated(anyActivityUpdated),
+_proxy(std::move(proxy)) {
     assert(_threads->getNetworkThread()->IsCurrent());
 
     _localIceParameters = PeerIceParameters(rtc::CreateRandomString(cricket::ICE_UFRAG_LENGTH), rtc::CreateRandomString(cricket::ICE_PWD_LENGTH), false);
@@ -391,8 +436,29 @@ void GroupNetworkManager::resetDtlsSrtpTransport() {
     flags |=
         cricket::PORTALLOCATOR_ENABLE_IPV6 |
         cricket::PORTALLOCATOR_ENABLE_IPV6_ON_WIFI;
-    
-    portAllocator->set_flags(flags);
+
+    const GroupProxyBitmasks proxyMasks{
+        cricket::PORTALLOCATOR_DISABLE_UDP,
+        cricket::PORTALLOCATOR_DISABLE_STUN,
+        cricket::PORTALLOCATOR_DISABLE_ADAPTER_ENUMERATION,
+        cricket::CF_HOST,
+        cricket::CF_REFLEXIVE,
+    };
+    applyGroupProxyToPortAllocator(
+        portAllocator.get(),
+        _proxy.get(),
+        flags,
+        false,
+        proxyMasks,
+        [](Proxy const &proxy) {
+            rtc::ProxyInfo proxyInfo;
+            proxyInfo.type = rtc::ProxyType::PROXY_SOCKS5;
+            proxyInfo.address = rtc::SocketAddress(proxy.host, proxy.port);
+            proxyInfo.username = proxy.login;
+            proxyInfo.password = rtc::CryptString(GroupCryptStringImpl(proxy.password));
+            return proxyInfo;
+        });
+
     portAllocator->Initialize();
 
     portAllocator->SetConfiguration({}, {}, 2, webrtc::NO_PRUNE, _turnCustomizer.get());

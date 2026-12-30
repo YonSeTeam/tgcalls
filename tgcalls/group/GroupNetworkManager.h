@@ -18,6 +18,7 @@
 #include <functional>
 #include <memory>
 
+#include "Instance.h"
 #include "Message.h"
 #include "ThreadLocalObject.h"
 
@@ -66,7 +67,8 @@ public:
         std::function<void(uint32_t, uint8_t, bool)> audioActivityUpdated,
         bool zeroAudioLevel,
         std::function<void(uint32_t)> anyActivityUpdated,
-        std::shared_ptr<Threads> threads);
+        std::shared_ptr<Threads> threads,
+        std::unique_ptr<Proxy> proxy = nullptr);
     ~GroupNetworkManager();
 
     void start();
@@ -113,6 +115,7 @@ private:
     std::unique_ptr<rtc::BasicPacketSocketFactory> _socketFactory;
     std::unique_ptr<rtc::BasicNetworkManager> _networkManager;
     std::unique_ptr<webrtc::TurnCustomizer> _turnCustomizer;
+    std::unique_ptr<Proxy> _proxy;
     std::unique_ptr<cricket::BasicPortAllocator> _portAllocator;
     std::unique_ptr<webrtc::AsyncDnsResolverFactoryInterface> _asyncResolverFactory;
     std::unique_ptr<cricket::P2PTransportChannel> _transportChannel;
