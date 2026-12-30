@@ -11,11 +11,14 @@
 #include <string>
 #include <vector>
 
+#include "absl/container/flat_hash_map.h"
 #include "absl/memory/memory.h"
+#include "absl/types/optional.h"
 #include "api/async_dns_resolver.h"
 #include "p2p/base/port.h"
 #include "p2p/client/basic_port_allocator.h"
 #include "rtc_base/async_packet_socket.h"
+#include "rtc_base/buffer.h"
 #include "rtc_base/ssl_certificate.h"
 
 namespace webrtc {
@@ -163,6 +166,11 @@ public:
     // Visible for testing.
     // Shuts down the turn port, usually because of some fatal errors.
     void Close();
+
+    // Visible for testing.
+    size_t incoming_address_cache_size_for_testing() const {
+        return incoming_addresses_by_sender_tag_.size();
+    }
     
     void HandleConnectionDestroyed(cricket::Connection* conn) override;
     
@@ -187,6 +195,8 @@ protected:
                   bool resolveRemoteCandidateIp);
     
     rtc::DiffServCodePoint StunDscpValue() const override;
+
+    virtual void DispatchPacket(rtc::ReceivedPacket const &packet, cricket::ProtocolType proto);
     
 private:
     typedef std::map<rtc::Socket::Option, int> SocketOptionsMap;
@@ -203,8 +213,6 @@ private:
     
     void OnAllocateError(int error_code, const std::string& reason);
     
-    void DispatchPacket(rtc::ReceivedPacket const &packet, cricket::ProtocolType proto);
-    
     int Send(const void* data, size_t size, const rtc::PacketOptions& options);
     
     // Marks the connection with remote address `address` failed and
@@ -215,14 +223,27 @@ private:
     std::string ReconstructedServerUrl(bool use_hostname);
     
     void SendReflectorHello();
+    void ClearIncomingAddressCache();
     
+    static constexpr size_t kInitialSendBufferCapacity = 1536;
+    static constexpr size_t kMaxIncomingAddressCacheSize = 64;
+
     rtc::CopyOnWriteBuffer peer_tag_;
     uint32_t randomTag_ = 0;
     
     cricket::ProtocolAddress server_address_;
     uint8_t serverId_ = 0;
+    std::string hostname_prefix_;
     
-    std::map<std::string, uint32_t> resolved_peer_tags_by_hostname_;
+    absl::flat_hash_map<std::string, uint32_t> resolved_peer_tags_by_hostname_;
+    std::string last_sent_hostname_;
+    uint32_t last_sent_peer_tag_ = 0;
+
+    rtc::Buffer send_buffer_;
+
+    absl::flat_hash_map<uint32_t, rtc::SocketAddress> incoming_addresses_by_sender_tag_;
+    absl::optional<uint32_t> last_received_sender_tag_;
+    rtc::SocketAddress last_received_address_;
     
     cricket::RelayCredentials credentials_;
     AttemptedServerSet attempted_server_addresses_;
