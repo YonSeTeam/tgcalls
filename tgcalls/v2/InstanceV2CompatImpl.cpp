@@ -9,6 +9,7 @@
 #include "v2/ContentNegotiation.h"
 
 #include "CodecSelectHelper.h"
+#include "ProxyConfig.h"
 
 #include "api/audio_codecs/audio_decoder_factory_template.h"
 #include "api/audio_codecs/audio_encoder_factory_template.h"
@@ -625,10 +626,14 @@ public:
             }
         }
 
+        if (_proxy) {
+            applyProxyToPortAllocator(portAllocator.get(), *_proxy);
+        }
+
         peerConnectionDependencies.allocator = std::move(portAllocator);
 
         webrtc::PeerConnectionInterface::RTCConfiguration peerConnectionConfiguration;
-        if (_enableP2P) {
+        if (shouldUseAllIceTransports(_enableP2P, static_cast<bool>(_proxy))) {
             peerConnectionConfiguration.type = webrtc::PeerConnectionInterface::IceTransportsType::kAll;
         } else {
             peerConnectionConfiguration.type = webrtc::PeerConnectionInterface::IceTransportsType::kRelay;
@@ -644,7 +649,7 @@ public:
         peerConnectionConfiguration.prioritize_most_likely_ice_candidate_pairs = true;
 
         for (auto &server : _rtcServers) {
-            if (server.isTcp) {
+            if (server.isTcp && (!_proxy || !server.isTurn)) {
                 continue;
             }
 
@@ -665,12 +670,12 @@ public:
                 webrtc::PeerConnectionInterface::IceServer mappedServer;
 
                 mappedServer.urls.push_back(
-                    "turn:" + address.HostAsURIString() + ":" + std::to_string(server.port));
+                    buildTurnServerUrl(address, server.port, server.isTcp));
                 mappedServer.username = server.login;
                 mappedServer.password = server.password;
 
                 peerConnectionConfiguration.servers.push_back(mappedServer);
-            } else {
+            } else if (!_proxy) {
                 webrtc::PeerConnectionInterface::IceServer mappedServer;
 
                 mappedServer.urls.push_back(

@@ -25,6 +25,7 @@
 #include "ReflectorPort.h"
 #include "FieldTrialsConfig.h"
 #include "EncryptedConnection.h"
+#include "ProxyConfig.h"
 #include "v2/CustomParameters.h"
 
 namespace tgcalls {
@@ -593,7 +594,7 @@ void NativeNetworkingImpl::resetDtlsSrtpTransport() {
         flags |= cricket::PORTALLOCATOR_DISABLE_TCP;
     }
     
-    if (_proxy || !_enableP2P) {
+    if (!_enableP2P) {
         flags |= cricket::PORTALLOCATOR_DISABLE_UDP;
         flags |= cricket::PORTALLOCATOR_DISABLE_STUN;
         uint32_t candidateFilter = _portAllocator->candidate_filter();
@@ -604,6 +605,9 @@ void NativeNetworkingImpl::resetDtlsSrtpTransport() {
     _portAllocator->set_step_delay(cricket::kMinimumStepDelay);
 
     _portAllocator->set_flags(flags);
+    if (_proxy) {
+        applyProxyToPortAllocator(_portAllocator.get(), *_proxy);
+    }
     _portAllocator->Initialize();
 
     cricket::ServerAddresses stunServers;
@@ -617,7 +621,7 @@ void NativeNetworkingImpl::resetDtlsSrtpTransport() {
                 server.password,
                 server.isTcp ? cricket::PROTO_TCP : cricket::PROTO_UDP
             ));
-        } else {
+        } else if (!_proxy) {
             rtc::SocketAddress stunAddress = rtc::SocketAddress(server.host, server.port);
             stunServers.insert(stunAddress);
         }
@@ -852,6 +856,10 @@ void NativeNetworkingImpl::checkConnectionTimeout() {
 
 void NativeNetworkingImpl::candidateGathered(cricket::IceTransportInternal *transport, const cricket::Candidate &candidate) {
     assert(_threads->getNetworkThread()->IsCurrent());
+
+    if (!shouldAllowCandidateWithProxy(candidate, _proxy.has_value())) {
+        return;
+    }
 
     bool standaloneReflectorMode = getCustomParameterBool(_customParameters, "network_standalone_reflectors");
     if (standaloneReflectorMode && absl::EndsWith(candidate.address().hostname(), ".reflector")) {
