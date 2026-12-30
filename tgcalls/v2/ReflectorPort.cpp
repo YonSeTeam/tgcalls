@@ -1,5 +1,7 @@
 #include "v2/ReflectorPort.h"
 
+#include <algorithm>
+#include <cstring>
 #include <functional>
 #include <memory>
 #include <utility>
@@ -9,6 +11,7 @@
 
 #include "absl/algorithm/container.h"
 #include "absl/strings/match.h"
+#include "absl/strings/string_view.h"
 #include "absl/types/optional.h"
 #include "api/transport/stun.h"
 #include "p2p/base/connection.h"
@@ -21,7 +24,6 @@
 #include "rtc_base/socket_address.h"
 #include "rtc_base/strings/string_builder.h"
 #include "system_wrappers/include/field_trial.h"
-#include "rtc_base/byte_order.h"
 
 #include "RawTcpSocket.h"
 
@@ -148,7 +150,8 @@ standaloneReflectorMode_(standaloneReflectorMode),
 standaloneReflectorRoleId_(standaloneReflectorRoleId),
 resolve_remote_candidate_ip_(resolveRemoteCandidateIp) {
     serverId_ = serverId;
-    
+    hostname_prefix_ = "reflector-" + std::to_string((uint32_t)serverId_) + "-";
+
     if (standaloneReflectorMode_) {
         randomTag_ = standaloneReflectorRoleId_;
     } else {
@@ -200,6 +203,7 @@ standaloneReflectorMode_(standaloneReflectorMode),
 standaloneReflectorRoleId_(standaloneReflectorRoleId),
 resolve_remote_candidate_ip_(resolveRemoteCandidateIp) {
     serverId_ = serverId;
+    hostname_prefix_ = "reflector-" + std::to_string((uint32_t)serverId_) + "-";
 
     if (standaloneReflectorMode_) {
         randomTag_ = standaloneReflectorRoleId_;
@@ -272,6 +276,7 @@ void ReflectorPort::PrepareAddress() {
     if (!server_address_.address.port()) {
         // We will set default REFLECTOR port, if no port is set in the address.
         server_address_.address.SetPort(599);
+        ClearIncomingAddressCache();
     }
 
     if (!AllowedReflectorPort(server_address_.address.port())) {
@@ -480,6 +485,7 @@ void ReflectorPort::OnSocketConnect(rtc::AsyncPacketSocket* socket) {
     state_ = STATE_CONNECTED;  // It is ready to send stun requests.
     if (server_address_.address.IsUnresolvedIP()) {
         server_address_.address = socket_->GetRemoteAddress();
+        ClearIncomingAddressCache();
     }
 
     RTC_LOG(LS_INFO) << "ReflectorPort connected to "
@@ -493,7 +499,7 @@ void ReflectorPort::OnSocketConnect(rtc::AsyncPacketSocket* socket) {
         << ToString()
         << ": REFLECTOR " << server_address_.address.ToString() << " is now ready";
         
-        const auto ipFormat = "reflector-" + std::to_string((uint32_t)serverId_) + "-" + std::to_string(randomTag_) + ".reflector";
+        const auto ipFormat = hostname_prefix_ + std::to_string(randomTag_) + ".reflector";
         rtc::SocketAddress candidateAddress(ipFormat, server_address_.address.port());
         if (standaloneReflectorMode_) {
             candidateAddress.SetResolvedIP(server_address_.address.ipaddr());
@@ -529,12 +535,11 @@ cricket::Connection* ReflectorPort::CreateConnection(const cricket::Candidate& r
         return nullptr;
     }
 
-    auto remoteHostname = remote_candidate.address().hostname();
+    const std::string& remoteHostname = remote_candidate.address().hostname();
     if (remoteHostname.empty()) {
         return nullptr;
     }
-    const auto ipFormat = "reflector-" + std::to_string((uint32_t)serverId_) + "-";
-    if (!absl::StartsWith(remoteHostname, ipFormat) || !absl::EndsWith(remoteHostname, ".reflector")) {
+    if (!absl::StartsWith(remoteHostname, hostname_prefix_) || !absl::EndsWith(remoteHostname, ".reflector")) {
         return nullptr;
     }
     if (remote_candidate.address().port() != server_address_.address.port()) {
@@ -613,64 +618,89 @@ int ReflectorPort::SendTo(const void* data,
                           const rtc::SocketAddress& addr,
                           const rtc::PacketOptions& options,
                           bool payload) {
-    rtc::CopyOnWriteBuffer targetPeerTag;
+    RTC_DCHECK(thread()->IsCurrent());
 
-    auto syntheticHostname = addr.hostname();
+    const std::string& syntheticHostname = addr.hostname();
 
     uint32_t resolvedPeerTag = 0;
-    auto resolvedPeerTagIt = resolved_peer_tags_by_hostname_.find(syntheticHostname);
-    if (resolvedPeerTagIt != resolved_peer_tags_by_hostname_.end()) {
-        resolvedPeerTag = resolvedPeerTagIt->second;
+    if (last_sent_peer_tag_ != 0 && syntheticHostname == last_sent_hostname_) {
+        resolvedPeerTag = last_sent_peer_tag_;
     } else {
-        const auto prefixFormat = "reflector-" + std::to_string((uint32_t)serverId_) + "-";
-        std::string suffixFormat = ".reflector";
-        if (!absl::StartsWith(syntheticHostname, prefixFormat) || !absl::EndsWith(syntheticHostname, suffixFormat)) {
-            RTC_LOG(LS_ERROR) << ToString()
-            << ": Discarding SendTo request with destination "
-            << addr.ToString();
+        auto resolvedPeerTagIt = resolved_peer_tags_by_hostname_.find(syntheticHostname);
+        if (resolvedPeerTagIt != resolved_peer_tags_by_hostname_.end()) {
+            resolvedPeerTag = resolvedPeerTagIt->second;
+        } else {
+            static constexpr absl::string_view kSuffixFormat = ".reflector";
+            if (!absl::StartsWith(syntheticHostname, hostname_prefix_) || !absl::EndsWith(syntheticHostname, kSuffixFormat)) {
+                RTC_LOG(LS_ERROR) << ToString()
+                << ": Discarding SendTo request with destination "
+                << addr.ToString();
 
-            return -1;
+                return -1;
+            }
+
+            const size_t startPosition = hostname_prefix_.size();
+            const size_t tagLength = syntheticHostname.size() - kSuffixFormat.size() - startPosition;
+            auto tagString = syntheticHostname.substr(startPosition, tagLength);
+
+            std::stringstream tagStringStream(tagString);
+            tagStringStream >> resolvedPeerTag;
+
+            if (resolvedPeerTag == 0) {
+                RTC_LOG(LS_ERROR) << ToString()
+                << ": Discarding SendTo request with destination "
+                << addr.ToString() << " (could not parse peer tag)";
+
+                return -1;
+            }
+
+            resolved_peer_tags_by_hostname_.emplace(syntheticHostname, resolvedPeerTag);
         }
-
-        auto startPosition = prefixFormat.size();
-        auto tagString = syntheticHostname.substr(startPosition, syntheticHostname.size() - suffixFormat.size() - startPosition);
-
-        std::stringstream tagStringStream(tagString);
-        tagStringStream >> resolvedPeerTag;
-
-        if (resolvedPeerTag == 0) {
-            RTC_LOG(LS_ERROR) << ToString()
-            << ": Discarding SendTo request with destination "
-            << addr.ToString() << " (could not parse peer tag)";
-
-            return -1;
-        }
-
-        resolved_peer_tags_by_hostname_.insert(std::make_pair(syntheticHostname, resolvedPeerTag));
+        last_sent_hostname_ = syntheticHostname;
+        last_sent_peer_tag_ = resolvedPeerTag;
     }
-    
-    targetPeerTag.AppendData(peer_tag_.data(), peer_tag_.size() - 4);
-    targetPeerTag.AppendData((uint8_t *)&resolvedPeerTag, 4);
-    
-    rtc::ByteBufferWriter bufferWriter;
-    bufferWriter.WriteBytes((const uint8_t *)targetPeerTag.data(), targetPeerTag.size());
-    
-    bufferWriter.WriteBytes((const uint8_t *)&randomTag_, 4);
-    
-    bufferWriter.WriteUInt32((uint32_t)size);
-    bufferWriter.WriteBytes((const uint8_t *)data, size);
-    
-    while (bufferWriter.Length() % 4 != 0) {
-        bufferWriter.WriteUInt8(0);
+
+    RTC_DCHECK_GE(peer_tag_.size(), 4u);
+    const size_t peerTagPrefixSize = peer_tag_.size() - 4;
+    const size_t unpaddedSize = peerTagPrefixSize + 4 + 4 + 4 + size;
+    const size_t paddedSize = (unpaddedSize + 3) & ~size_t(3);
+
+    if (send_buffer_.capacity() < kInitialSendBufferCapacity) {
+        send_buffer_.EnsureCapacity(std::max(kInitialSendBufferCapacity, paddedSize));
     }
-    
+    send_buffer_.SetSize(paddedSize);
+
+    uint8_t* out = send_buffer_.data();
+    memcpy(out, peer_tag_.data(), peerTagPrefixSize);
+    out += peerTagPrefixSize;
+
+    memcpy(out, &resolvedPeerTag, sizeof(resolvedPeerTag));
+    out += sizeof(resolvedPeerTag);
+
+    memcpy(out, &randomTag_, sizeof(randomTag_));
+    out += sizeof(randomTag_);
+
+    const uint32_t networkSize = rtc::HostToNetwork32(static_cast<uint32_t>(size));
+    memcpy(out, &networkSize, sizeof(networkSize));
+    out += sizeof(networkSize);
+
+    if (size > 0) {
+        memcpy(out, data, size);
+        out += size;
+    }
+
+    const size_t paddingSize = paddedSize - unpaddedSize;
+    if (paddingSize > 0) {
+        memset(out, 0, paddingSize);
+    }
+
     rtc::PacketOptions modified_options(options);
     CopyPortInformationToPacketInfo(&modified_options.info_signaled_after_sent);
-    
-    modified_options.info_signaled_after_sent.turn_overhead_bytes = bufferWriter.Length() - size;
-    
-    Send(bufferWriter.Data(), bufferWriter.Length(), modified_options);
-    
+
+    modified_options.info_signaled_after_sent.turn_overhead_bytes = send_buffer_.size() - size;
+
+    Send(send_buffer_.data(), send_buffer_.size(), modified_options);
+
     return static_cast<int>(size);
 }
 
@@ -680,6 +710,8 @@ bool ReflectorPort::CanHandleIncomingPacketsFrom(
                                                  }
 
 bool ReflectorPort::HandleIncomingPacket(rtc::AsyncPacketSocket* socket, rtc::ReceivedPacket const &packet) {
+    RTC_DCHECK(thread()->IsCurrent());
+
     if (socket != socket_) {
         // The packet was received on a shared socket after we've allocated a new
         // socket for this REFLECTOR port.
@@ -734,7 +766,7 @@ bool ReflectorPort::HandleIncomingPacket(rtc::AsyncPacketSocket* socket, rtc::Re
         << ToString()
         << ": REFLECTOR " << server_address_.address.ToString() << " is now ready";
         
-        const auto ipFormat = "reflector-" + std::to_string((uint32_t)serverId_) + "-" + std::to_string(randomTag_) + ".reflector";
+        const auto ipFormat = hostname_prefix_ + std::to_string(randomTag_) + ".reflector";
         rtc::SocketAddress candidateAddress(ipFormat, server_address_.address.port());
         if (standaloneReflectorMode_) {
             candidateAddress.SetResolvedIP(server_address_.address.ipaddr());
@@ -778,15 +810,34 @@ bool ReflectorPort::HandleIncomingPacket(rtc::AsyncPacketSocket* socket, rtc::Re
                 << ToString()
                 << ": Received data packet with invalid size tag";
             } else {
-                const auto ipFormat = "reflector-" + std::to_string((uint32_t)serverId_) + "-" + std::to_string(senderTag) + ".reflector";
-                rtc::SocketAddress candidateAddress(ipFormat, server_address_.address.port());
-                candidateAddress.SetResolvedIP(server_address_.address.ipaddr());
-                
+                const rtc::SocketAddress* candidateAddress = nullptr;
+                if (last_received_sender_tag_.has_value() && *last_received_sender_tag_ == senderTag) {
+                    candidateAddress = &last_received_address_;
+                } else {
+                    auto it = incoming_addresses_by_sender_tag_.find(senderTag);
+                    if (it != incoming_addresses_by_sender_tag_.end()) {
+                        last_received_sender_tag_ = senderTag;
+                        last_received_address_ = it->second;
+                        candidateAddress = &last_received_address_;
+                    } else {
+                        const std::string ipFormat = hostname_prefix_ + std::to_string(senderTag) + ".reflector";
+                        rtc::SocketAddress resolvedCandidateAddress(ipFormat, server_address_.address.port());
+                        resolvedCandidateAddress.SetResolvedIP(server_address_.address.ipaddr());
+
+                        if (incoming_addresses_by_sender_tag_.size() < kMaxIncomingAddressCacheSize) {
+                            incoming_addresses_by_sender_tag_.emplace(senderTag, resolvedCandidateAddress);
+                        }
+                        last_received_sender_tag_ = senderTag;
+                        last_received_address_ = std::move(resolvedCandidateAddress);
+                        candidateAddress = &last_received_address_;
+                    }
+                }
+
                 int64_t packet_timestamp = -1;
                 if (packet_time_us.has_value()) {
                     packet_timestamp = packet_time_us->us_or(-1);
                 }
-                DispatchPacket(rtc::ReceivedPacket::CreateFromLegacy(data + 16 + 4 + 4, dataSize, packet_timestamp, candidateAddress), cricket::ProtocolType::PROTO_UDP);
+                DispatchPacket(rtc::ReceivedPacket::CreateFromLegacy(data + 16 + 4 + 4, dataSize, packet_timestamp, *candidateAddress), cricket::ProtocolType::PROTO_UDP);
             }
         }
     }
@@ -855,6 +906,7 @@ void ReflectorPort::ResolveTurnAddress(const rtc::SocketAddress& address) {
         SignalResolvedServerAddress(this, server_address_.address,
                                     resolved_address);
         server_address_.address = resolved_address;
+        ClearIncomingAddressCache();
         PrepareAddress();
     });
 }
@@ -927,6 +979,12 @@ int ReflectorPort::Send(const void* data,
                         size_t len,
                         const rtc::PacketOptions& options) {
     return socket_->SendTo(data, len, server_address_.address, options);
+}
+
+void ReflectorPort::ClearIncomingAddressCache() {
+    incoming_addresses_by_sender_tag_.clear();
+    last_received_sender_tag_.reset();
+    last_received_address_.Clear();
 }
 
 void ReflectorPort::HandleConnectionDestroyed(cricket::Connection* conn) {
