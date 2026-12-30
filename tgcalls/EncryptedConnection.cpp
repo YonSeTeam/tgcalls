@@ -3,7 +3,11 @@
 #include "CryptoHelper.h"
 #include "rtc_base/logging.h"
 #include "rtc_base/byte_buffer.h"
+#include "rtc_base/byte_order.h"
 #include "rtc_base/time_utils.h"
+
+#include <array>
+#include <cstring>
 
 namespace tgcalls {
 namespace {
@@ -38,6 +42,22 @@ static constexpr uint8_t kCustomId = uint8_t(127);
 void AppendSeq(rtc::CopyOnWriteBuffer &buffer, uint32_t seq) {
     const auto bytes = rtc::HostToNetwork32(seq);
     buffer.AppendData(reinterpret_cast<const char*>(&bytes), sizeof(bytes));
+}
+
+void AppendSeq(rtc::Buffer &buffer, uint32_t seq) {
+    const auto bytes = rtc::HostToNetwork32(seq);
+    buffer.AppendData(reinterpret_cast<const uint8_t*>(&bytes), sizeof(bytes));
+}
+
+void WriteUInt32BE(uint8_t *bytes, uint32_t value) {
+    const auto network = rtc::HostToNetwork32(value);
+    memcpy(bytes, &network, sizeof(network));
+}
+
+uint32_t ReadUInt32BE(const uint8_t *bytes) {
+    uint32_t network = 0;
+    memcpy(&network, bytes, sizeof(network));
+    return rtc::NetworkToHost32(network);
 }
 
 void WriteSeq(void *bytes, uint32_t seq) {
@@ -96,6 +116,11 @@ _key(key),
 _delayIntervals(DelayIntervalsByType(type)),
 _requestSendService(std::move(requestSendService)) {
     assert(_key.value != nullptr);
+    _sequenceChecker.Detach();
+    _largestIncomingCounters.reserve(kKeepIncomingCountersCount + 1);
+    _txPlaintextScratch.EnsureCapacity(kMaxFullPacketSize);
+    _txCiphertextScratch.EnsureCapacity(kMaxFullPacketSize);
+    _rxPlaintextScratch.EnsureCapacity(kMaxFullPacketSize);
 }
 
 absl::optional<rtc::CopyOnWriteBuffer> EncryptedConnection::encryptRawPacket(rtc::CopyOnWriteBuffer const &buffer) {
@@ -234,6 +259,68 @@ absl::optional<EncryptedConnection::EncryptedPacket> EncryptedConnection::prepar
     
     return prepareForSendingMessageInternal(serialized, seq, messageRequiresAck);
 }
+
+absl::optional<rtc::ArrayView<const uint8_t>> EncryptedConnection::prepareForSendingRawMessageView(
+    rtc::ArrayView<const uint8_t> payload,
+    rtc::ArrayView<const uint8_t> prefix
+) {
+    RTC_DCHECK_RUN_ON(&_sequenceChecker);
+
+    const auto singleMessagePacket = !haveAdditionalMessages();
+    const auto maybeSeq = computeNextSeq(false, singleMessagePacket);
+    if (!maybeSeq) {
+        return absl::nullopt;
+    }
+    const auto seq = *maybeSeq;
+
+    const size_t limit = packetLimit();
+    constexpr size_t kHeaderSize = sizeof(uint32_t) + sizeof(uint8_t) + sizeof(uint32_t);
+    if (prefix.size() > limit || payload.size() > limit) {
+        return LogError("Too large packet: ", std::to_string(payload.size()));
+    }
+    const size_t combinedPayloadSize = prefix.size() + payload.size();
+    if (combinedPayloadSize > limit || !enoughSpaceInPacket(kHeaderSize + combinedPayloadSize, 0)) {
+        return LogError("Too large packet: ", std::to_string(kHeaderSize + combinedPayloadSize));
+    }
+
+    const size_t plaintextSize = kHeaderSize + combinedPayloadSize;
+    _txPlaintextScratch.SetSize(plaintextSize);
+    uint8_t *out = _txPlaintextScratch.data();
+    WriteUInt32BE(out, seq);
+    out[4] = kCustomId;
+    WriteUInt32BE(out + 5, static_cast<uint32_t>(combinedPayloadSize));
+    if (!prefix.empty()) {
+        memcpy(out + kHeaderSize, prefix.data(), prefix.size());
+    }
+    if (!payload.empty()) {
+        memcpy(out + kHeaderSize + prefix.size(), payload.data(), payload.size());
+    }
+
+    if (haveAdditionalMessages()) {
+        appendAdditionalMessages(_txPlaintextScratch);
+    }
+
+    const size_t fullPlaintextSize = _txPlaintextScratch.size();
+    _txCiphertextScratch.SetSize(16 + fullPlaintextSize);
+
+    const auto x = (_key.isOutgoing ? 0 : 8) + (_type == Type::Signaling ? 128 : 0);
+    const auto key = _key.value->data();
+
+    const auto msgKeyLarge = ConcatSHA256(
+        MemorySpan{ key + 88 + x, 32 },
+        MemorySpan{ _txPlaintextScratch.data(), fullPlaintextSize });
+    const auto msgKey = _txCiphertextScratch.data();
+    memcpy(msgKey, msgKeyLarge.data() + 8, 16);
+
+    auto aesKeyIv = PrepareAesKeyIv(key, msgKey, x);
+
+    AesProcessCtr(
+        MemorySpan{ _txPlaintextScratch.data(), fullPlaintextSize },
+        _txCiphertextScratch.data() + 16,
+        std::move(aesKeyIv));
+
+    return rtc::ArrayView<const uint8_t>(_txCiphertextScratch.data(), _txCiphertextScratch.size());
+}
     
 absl::optional<EncryptedConnection::EncryptedPacket> EncryptedConnection::prepareForSendingMessageInternal(rtc::CopyOnWriteBuffer &serialized, uint32_t seq, bool messageRequiresAck) {
     if (!enoughSpaceInPacket(serialized, 0)) {
@@ -323,10 +410,14 @@ size_t EncryptedConnection::packetLimit() const {
     }
 }
 
-bool EncryptedConnection::enoughSpaceInPacket(const rtc::CopyOnWriteBuffer &buffer, size_t amount) const {
+bool EncryptedConnection::enoughSpaceInPacket(size_t currentSize, size_t amount) const {
     const auto limit = packetLimit();
     return (amount < limit)
-        && (16 + buffer.size() + amount <= limit);
+        && (16 + currentSize + amount <= limit);
+}
+
+bool EncryptedConnection::enoughSpaceInPacket(const rtc::CopyOnWriteBuffer &buffer, size_t amount) const {
+    return enoughSpaceInPacket(buffer.size(), amount);
 }
 
 void EncryptedConnection::appendAcksToSend(rtc::CopyOnWriteBuffer &buffer) {
@@ -334,6 +425,28 @@ void EncryptedConnection::appendAcksToSend(rtc::CopyOnWriteBuffer &buffer) {
     while ((i != _acksToSendSeqs.end())
         && enoughSpaceInPacket(
             buffer,
+            kAckSerializedSize)) {
+
+        RTC_LOG(LS_INFO) << logHeader()
+            << "Add ACK#" << CounterFromSeq(*i);
+
+        AppendSeq(buffer, *i);
+        buffer.AppendData(&kAckId, 1);
+        ++i;
+    }
+    _acksToSendSeqs.erase(_acksToSendSeqs.begin(), i);
+    for (const auto seq : _acksToSendSeqs) {
+        RTC_LOG(LS_INFO) << logHeader()
+            << "Skip ACK#" << CounterFromSeq(seq)
+            << " (no space, length: " << kAckSerializedSize << ", already: " << buffer.size() << ")";
+    }
+}
+
+void EncryptedConnection::appendAcksToSend(rtc::Buffer &buffer) {
+    auto i = _acksToSendSeqs.begin();
+    while ((i != _acksToSendSeqs.end())
+        && enoughSpaceInPacket(
+            buffer.size(),
             kAckSerializedSize)) {
 
         RTC_LOG(LS_INFO) << logHeader()
@@ -387,6 +500,48 @@ void EncryptedConnection::appendAdditionalMessages(rtc::CopyOnWriteBuffer &buffe
             RTC_LOG(LS_INFO) << logHeader()
                 << "Add RESEND:type" << type << "#" << counter;
             buffer.AppendData(resending.data);
+            resending.lastSent = now;
+        } else {
+            RTC_LOG(LS_INFO) << logHeader()
+                << "Skip RESEND:type" << type << "#" << counter
+                << " (no space, length: " << resending.data.size() << ", already: " << buffer.size() << ")";
+            break;
+        }
+    }
+    if (!_resendTimerActive) {
+        _resendTimerActive = true;
+        _requestSendService(
+            _delayIntervals.maxDelayBeforeMessageResend,
+            kServiceCauseResend);
+    }
+}
+
+void EncryptedConnection::appendAdditionalMessages(rtc::Buffer &buffer) {
+    appendAcksToSend(buffer);
+
+    if (_myNotYetAckedMessages.empty()) {
+        return;
+    }
+
+    const auto now = rtc::TimeMillis();
+    for (auto &resending : _myNotYetAckedMessages) {
+        const auto sent = resending.lastSent;
+        const auto when = sent
+            ? (sent + _delayIntervals.minDelayBeforeMessageResend)
+            : 0;
+
+        assert(resending.data.size() >= 5);
+        const auto counter = CounterFromSeq(ReadSeq(resending.data.data()));
+        const auto type = uint8_t(resending.data.data()[4]);
+        if (when > now) {
+            RTC_LOG(LS_INFO) << logHeader()
+                << "Skip RESEND:type" << type << "#" << counter
+                << " (wait " << (when - now) << "ms).";
+            break;
+        } else if (enoughSpaceInPacket(buffer.size(), resending.data.size())) {
+            RTC_LOG(LS_INFO) << logHeader()
+                << "Add RESEND:type" << type << "#" << counter;
+            buffer.AppendData(resending.data.data(), resending.data.size());
             resending.lastSent = now;
         } else {
             RTC_LOG(LS_INFO) << logHeader()
@@ -521,6 +676,187 @@ absl::optional<EncryptedConnection::DecryptedRawPacket> EncryptedConnection::han
         return LogError("Already handled packet received.", std::to_string(incomingCounter));
     }
     return processRawPacket(decryptionBuffer, incomingSeq);
+}
+
+bool EncryptedConnection::handleIncomingRawPacketViewImpl(
+    const char *bytes,
+    size_t size,
+    void (*callback)(void *, rtc::ArrayView<const uint8_t>),
+    void *context
+) {
+    RTC_DCHECK_RUN_ON(&_sequenceChecker);
+
+    if (size < 21 || size > kMaxIncomingPacketSize) {
+        LogError("Bad incoming packet size: ", std::to_string(size));
+        return false;
+    }
+
+    // Cap receive scratch buffer retention after oversized packets so a single
+    // large packet (up to kMaxIncomingPacketSize) does not permanently pin
+    // 128 KiB per call.
+    struct RxScratchCapGuard {
+        rtc::Buffer &scratch;
+        ~RxScratchCapGuard() {
+            if (scratch.capacity() > kMaxFullPacketSize) {
+                rtc::Buffer fresh;
+                fresh.EnsureCapacity(kMaxFullPacketSize);
+                scratch = std::move(fresh);
+            }
+        }
+    } scratchGuard{ _rxPlaintextScratch };
+
+    const auto x = (_key.isOutgoing ? 8 : 0) + (_type == Type::Signaling ? 128 : 0);
+    const auto key = _key.value->data();
+    const auto msgKey = reinterpret_cast<const uint8_t*>(bytes);
+    const auto encryptedData = msgKey + 16;
+    const auto dataSize = size - 16;
+
+    auto aesKeyIv = PrepareAesKeyIv(key, msgKey, x);
+
+    _rxPlaintextScratch.SetSize(dataSize);
+    AesProcessCtr(
+        MemorySpan{ encryptedData, dataSize },
+        _rxPlaintextScratch.data(),
+        std::move(aesKeyIv));
+
+    const auto msgKeyLarge = ConcatSHA256(
+        MemorySpan{ key + 88 + x, 32 },
+        MemorySpan{ _rxPlaintextScratch.data(), _rxPlaintextScratch.size() });
+    if (ConstTimeIsDifferent(msgKeyLarge.data() + 8, msgKey, 16)) {
+        LogError("Bad incoming data hash.");
+        return false;
+    }
+
+    const auto packetSeq = ReadUInt32BE(_rxPlaintextScratch.data());
+    const auto packetCounter = CounterFromSeq(packetSeq);
+    if (!registerIncomingCounter(packetCounter)) {
+        LogError("Already handled packet received.", std::to_string(packetCounter));
+        return false;
+    }
+
+    assert(_rxPlaintextScratch.size() >= 5);
+
+    auto additionalMessage = false;
+    auto firstMessageRequiringAck = true;
+    auto newRequiringAckReceived = false;
+
+    auto currentSeq = packetSeq;
+    auto currentCounter = CounterFromSeq(currentSeq);
+    const uint8_t *pos = _rxPlaintextScratch.data() + 4; // Skip seq.
+    const uint8_t *const end = _rxPlaintextScratch.data() + _rxPlaintextScratch.size();
+
+    constexpr size_t kInlineMessagesCapacity = 32;
+    std::array<rtc::ArrayView<const uint8_t>, kInlineMessagesCapacity> inlineMessages;
+    size_t inlineCount = 0;
+    std::vector<rtc::ArrayView<const uint8_t>> overflowMessages;
+
+    auto recordMessage = [&](rtc::ArrayView<const uint8_t> view) {
+        if (inlineCount < kInlineMessagesCapacity) {
+            inlineMessages[inlineCount++] = view;
+        } else {
+            overflowMessages.push_back(view);
+        }
+    };
+
+    while (true) {
+        const auto type = *pos;
+        const auto singleMessagePacket = ((currentSeq & kSingleMessagePacketSeqBit) != 0);
+        if (singleMessagePacket && additionalMessage) {
+            LogError("Single message packet bit in not first message.");
+            return false;
+        }
+
+        if (type == kEmptyId) {
+            if (additionalMessage) {
+                LogError("Empty message should be only the first one in the packet.");
+                return false;
+            }
+            RTC_LOG(LS_INFO) << logHeader()
+                << "Got RECV:empty" << "#" << currentCounter;
+            pos += 1;
+        } else if (type == kAckId) {
+            if (!additionalMessage) {
+                LogError("Ack message must not be the first one in the packet.");
+                return false;
+            }
+            ackMyMessage(currentSeq);
+            pos += 1;
+        } else if (type == kCustomId) {
+            pos += 1;
+            const size_t remainingAfterType = static_cast<size_t>(end - pos);
+            if (remainingAfterType < sizeof(uint32_t)) {
+                LogError("Could not parse message from packet, type: ", std::to_string(type));
+                return false;
+            }
+            const uint32_t length = ReadUInt32BE(pos);
+            pos += sizeof(uint32_t);
+            const size_t remainingAfterLength = static_cast<size_t>(end - pos);
+            if (length > 1024 * 1024 || remainingAfterLength < length) {
+                LogError("Could not parse message from packet, type: ", std::to_string(type));
+                return false;
+            }
+            const auto messageView = rtc::ArrayView<const uint8_t>(pos, length);
+            pos += length;
+
+            const auto messageRequiresAck = ((currentSeq & kMessageRequiresAckSeqBit) != 0);
+            const auto skipMessage = messageRequiresAck
+                ? !registerSentAck(currentCounter, firstMessageRequiringAck)
+                : (additionalMessage
+                    && (currentCounter > packetCounter
+                        || !registerIncomingCounter(currentCounter)));
+            if (messageRequiresAck) {
+                firstMessageRequiringAck = false;
+                if (!skipMessage) {
+                    newRequiringAckReceived = true;
+                }
+                sendAckPostponed(currentSeq);
+                RTC_LOG(LS_INFO) << logHeader()
+                    << (skipMessage ? "Repeated RECV:type" : "Got RECV:type") << type << "#" << currentCounter;
+            }
+            if (!skipMessage) {
+                recordMessage(messageView);
+            }
+        } else {
+            LogError("Could not parse message from packet, type: ", std::to_string(type));
+            return false;
+        }
+
+        const size_t remaining = static_cast<size_t>(end - pos);
+        if (remaining == 0) {
+            break;
+        } else if (singleMessagePacket) {
+            LogError("Single message didn't fill the entire packet.");
+            return false;
+        } else if (remaining < 5) {
+            LogError("Bad remaining data size: ", std::to_string(remaining));
+            return false;
+        }
+        currentSeq = ReadUInt32BE(pos);
+        pos += sizeof(uint32_t);
+        currentCounter = CounterFromSeq(currentSeq);
+
+        additionalMessage = true;
+    }
+
+    if (!_acksToSendSeqs.empty()) {
+        if (newRequiringAckReceived) {
+            _requestSendService(0, 0);
+        } else if (!_sendAcksTimerActive) {
+            _sendAcksTimerActive = true;
+            _requestSendService(
+                _delayIntervals.maxDelayBeforeAckResend,
+                kServiceCauseAcks);
+        }
+    }
+
+    for (size_t i = 0; i < inlineCount; ++i) {
+        callback(context, inlineMessages[i]);
+    }
+    for (const auto &view : overflowMessages) {
+        callback(context, view);
+    }
+
+    return inlineCount > 0;
 }
 
 auto EncryptedConnection::processPacket(

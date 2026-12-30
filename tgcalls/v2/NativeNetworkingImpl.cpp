@@ -348,17 +348,16 @@ public:
         const rtc::PacketOptions &options,
         int flags
     ) override {
+        const auto payload = rtc::ArrayView<const uint8_t>(reinterpret_cast<const uint8_t *>(data), len);
         if (flags != 0) {
-            rtc::CopyOnWriteBuffer buffer;
-            buffer.AppendData((const unsigned char *)data, len);
-            SendPacketInternal(buffer, options);
+            SendPacketInternal(payload, rtc::ArrayView<const uint8_t>(), options);
             return 0;
         } else {
-            rtc::CopyOnWriteBuffer buffer;
-            uint32_t magic = 0xdcdcdcdc; // SCTP
-            buffer.AppendData((const unsigned char *)&magic, 4);
-            buffer.AppendData((const unsigned char *)data, len);
-            SendPacketInternal(buffer, options);
+            const uint32_t magic = 0xdcdcdcdc; // SCTP
+            SendPacketInternal(
+                payload,
+                rtc::ArrayView<const uint8_t>(reinterpret_cast<const uint8_t *>(&magic), sizeof(magic)),
+                options);
             return 0;
         }
     }
@@ -393,13 +392,9 @@ private:
     }
     
     void InternalOnReadPacket(PacketTransportInternal *transport, const char *data, size_t size, const int64_t &timestamp, int flags) {
-        if (const auto packet = _transportEncryption->handleIncomingRawPacket(data, size)) {
-            ProcessReadPacketInternal(packet.value().main.message, timestamp);
-
-            for (const auto &additional : packet.value().additional) {
-                ProcessReadPacketInternal(additional.message, timestamp);
-            }
-        }
+        _transportEncryption->handleIncomingRawPacketView(data, size, [this, timestamp](rtc::ArrayView<const uint8_t> message) {
+            ProcessReadPacketInternal(message, timestamp);
+        });
     }
     
     void InternalOnSentPacket(PacketTransportInternal *transport, const rtc::SentPacket &packet) {
@@ -415,24 +410,31 @@ private:
     }
     
 private:
-    void SendPacketInternal(rtc::CopyOnWriteBuffer &packet, const rtc::PacketOptions &options) {
-        if (const auto encryptedPacket = _transportEncryption->prepareForSendingRawMessage(packet, false)) {
-            _rawTransport->SendPacket((const char *)encryptedPacket->bytes.data(), encryptedPacket->bytes.size(), options);
+    void SendPacketInternal(
+        rtc::ArrayView<const uint8_t> payload,
+        rtc::ArrayView<const uint8_t> prefix,
+        const rtc::PacketOptions &options
+    ) {
+        if (const auto encryptedPacket = _transportEncryption->prepareForSendingRawMessageView(payload, prefix)) {
+            _rawTransport->SendPacket(
+                reinterpret_cast<const char *>(encryptedPacket->data()),
+                encryptedPacket->size(),
+                options);
         }
     }
     
-    void ProcessReadPacketInternal(rtc::CopyOnWriteBuffer const &data, int64_t timestamp) {
+    void ProcessReadPacketInternal(rtc::ArrayView<const uint8_t> data, int64_t timestamp) {
         if (data.size() >= 4) {
             uint32_t header = 0;
             memcpy(&header, data.data(), 4);
             uint32_t magic = 0xdcdcdcdc; // SCTP
             if (header == magic) {
-                SignalReadPacket(this, (const char *)(data.data() + 4), data.size() - 4, timestamp, 0);
+                SignalReadPacket(this, reinterpret_cast<const char *>(data.data() + 4), data.size() - 4, timestamp, 0);
             } else {
-                SignalReadPacket(this, (const char *)data.data(), data.size(), timestamp, 1);
+                SignalReadPacket(this, reinterpret_cast<const char *>(data.data()), data.size(), timestamp, 1);
             }
         } else {
-            SignalReadPacket(this, (const char *)data.data(), data.size(), timestamp, 1);
+            SignalReadPacket(this, reinterpret_cast<const char *>(data.data()), data.size(), timestamp, 1);
         }
     }
     

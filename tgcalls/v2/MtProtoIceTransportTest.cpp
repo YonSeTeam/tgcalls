@@ -18,8 +18,12 @@ int g_failures = 0;
         }                                                                 \
     } while (0)
 
-tgcalls::EncryptionKey makeTestKey() {
-    return tgcalls::EncryptionKey(std::make_shared<std::array<uint8_t, 256>>(), true);
+tgcalls::EncryptionKey makeTestKey(bool isOutgoing = true) {
+    auto bytes = std::make_shared<std::array<uint8_t, 256>>();
+    for (size_t i = 0; i < bytes->size(); ++i) {
+        (*bytes)[i] = static_cast<uint8_t>((i * 29 + 7) & 0xff);
+    }
+    return tgcalls::EncryptionKey(bytes, isOutgoing);
 }
 
 // A local stand-in for the inner P2PTransportChannel.
@@ -421,6 +425,93 @@ void TestReadPacketAlwaysUsesZeroFlags() {
     }
 }
 
+void TestRoundTripSctpAndRtp() {
+    auto innerOut = std::make_unique<FakeInnerIceTransport>();
+    FakeInnerIceTransport *innerOutRaw = innerOut.get();
+    tgcalls::MtProtoIceTransport outgoing(std::move(innerOut), makeTestKey(true));
+
+    auto innerIn = std::make_unique<FakeInnerIceTransport>();
+    FakeInnerIceTransport *innerInRaw = innerIn.get();
+    tgcalls::MtProtoIceTransport incoming(std::move(innerIn), makeTestKey(false));
+
+    ReadPacketProbe probe;
+    incoming.SignalReadPacket.connect(&probe, &ReadPacketProbe::onReadPacket);
+
+    // SCTP payload (non-RTP): kSctpMagic prefix is added on send and stripped on receive.
+    const std::string sctpPayload = "SCTP_DATA_PAYLOAD";
+    rtc::PacketOptions options;
+    outgoing.SendPacket(sctpPayload.data(), sctpPayload.size(), options, 0);
+    const std::string sctpWire = innerOutRaw->lastSentPacket();
+    innerInRaw->deliverPacket(sctpWire.data(), sctpWire.size());
+
+    CHECK_TRUE(probe.count == 1);
+    CHECK_TRUE(probe.lastFlags == 0);
+    CHECK_TRUE(probe.lastPayload == sctpPayload);
+
+    // RTP payload (version 2, PT 111, >= 12 bytes): no SCTP prefix, flags == 0 on receive.
+    std::string rtpPayload(24, '\x5a');
+    rtpPayload[0] = static_cast<char>(0x80);
+    rtpPayload[1] = static_cast<char>(0x6f);
+    outgoing.SendPacket(rtpPayload.data(), rtpPayload.size(), options, 0);
+    const std::string rtpWire = innerOutRaw->lastSentPacket();
+    innerInRaw->deliverPacket(rtpWire.data(), rtpWire.size());
+
+    CHECK_TRUE(probe.count == 2);
+    CHECK_TRUE(probe.lastFlags == 0);
+    CHECK_TRUE(probe.lastPayload == rtpPayload);
+}
+
+struct ReentrantReadProbe : public sigslot::has_slots<> {
+    tgcalls::MtProtoIceTransport *transport = nullptr;
+    int count = 0;
+    std::string receivedPayload;
+
+    void onReadPacket(rtc::PacketTransportInternal *, const char *data, size_t size, const int64_t &, int flags) {
+        CHECK_TRUE(flags == 0);
+        // Synchronously send a packet on the same transport before reading the
+        // incoming view to verify separate TX/RX scratch buffers.
+        const std::string reply = "REENTRANT_REPLY_PAYLOAD_DATA";
+        rtc::PacketOptions options;
+        transport->SendPacket(reply.data(), reply.size(), options, 0);
+        receivedPayload.assign(data, size);
+        count++;
+    }
+};
+
+void TestReentrantSendInsideReadPacket() {
+    auto innerA = std::make_unique<FakeInnerIceTransport>();
+    FakeInnerIceTransport *innerARaw = innerA.get();
+    tgcalls::MtProtoIceTransport peerA(std::move(innerA), makeTestKey(true));
+
+    auto innerB = std::make_unique<FakeInnerIceTransport>();
+    FakeInnerIceTransport *innerBRaw = innerB.get();
+    tgcalls::MtProtoIceTransport peerB(std::move(innerB), makeTestKey(false));
+
+    ReentrantReadProbe probeB;
+    probeB.transport = &peerB;
+    peerB.SignalReadPacket.connect(&probeB, &ReentrantReadProbe::onReadPacket);
+
+    ReadPacketProbe probeA;
+    peerA.SignalReadPacket.connect(&probeA, &ReadPacketProbe::onReadPacket);
+
+    const std::string msg = "INCOMING_BEFORE_REENTRANT_SEND";
+    rtc::PacketOptions options;
+    peerA.SendPacket(msg.data(), msg.size(), options, 0);
+    const std::string wireAtoB = innerARaw->lastSentPacket();
+
+    innerBRaw->deliverPacket(wireAtoB.data(), wireAtoB.size());
+
+    CHECK_TRUE(probeB.count == 1);
+    CHECK_TRUE(probeB.receivedPayload == msg);
+    CHECK_TRUE(innerBRaw->sentPacketCount() == 1);
+
+    const std::string wireBtoA = innerBRaw->lastSentPacket();
+    innerARaw->deliverPacket(wireBtoA.data(), wireBtoA.size());
+    CHECK_TRUE(probeA.count == 1);
+    CHECK_TRUE(probeA.lastFlags == 0);
+    CHECK_TRUE(probeA.lastPayload == "REENTRANT_REPLY_PAYLOAD_DATA");
+}
+
 
 // The factory is only exercised for its type here. Actually calling
 // CreateIceTransport builds a real P2PTransportChannel, which segfaults without
@@ -459,6 +550,8 @@ int main() {
 
     TestSendPacketIsEncrypted();
     TestReadPacketAlwaysUsesZeroFlags();
+    TestRoundTripSctpAndRtp();
+    TestReentrantSendInsideReadPacket();
 
     TestFactorySatisfiesInjectionContract();
 

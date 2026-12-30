@@ -2,8 +2,12 @@
 #define TGCALLS_ENCRYPTED_CONNECTION_H
 
 #include <cstdint>
+#include <memory>
 #include "Instance.h"
 #include "Message.h"
+#include "api/array_view.h"
+#include "api/sequence_checker.h"
+#include "rtc_base/buffer.h"
 
 namespace rtc {
 class ByteBufferReader;
@@ -30,6 +34,13 @@ public:
     absl::optional<EncryptedPacket> prepareForSendingRawMessage(rtc::CopyOnWriteBuffer &serialized, bool messageRequiresAck);
     absl::optional<EncryptedPacket> prepareForSendingService(int cause);
 
+    // Zero-copy transport path for non-ACK raw packets. The returned view
+    // points into an internal transmit scratch buffer and remains valid until
+    // the next outgoing call on this EncryptedConnection.
+    absl::optional<rtc::ArrayView<const uint8_t>> prepareForSendingRawMessageView(
+        rtc::ArrayView<const uint8_t> payload,
+        rtc::ArrayView<const uint8_t> prefix = {});
+
     struct DecryptedPacket {
         DecryptedMessage main;
         std::vector<DecryptedMessage> additional;
@@ -40,6 +51,24 @@ public:
     };
     absl::optional<DecryptedPacket> handleIncomingPacket(const char *bytes, size_t size);
     absl::optional<DecryptedRawPacket> handleIncomingRawPacket(const char *bytes, size_t size);
+
+    // Zero-copy receive path for raw packets. Decrypts into a reusable receive
+    // scratch buffer and synchronously invokes `onMessage` once per parsed
+    // message in order with a non-owning view valid for the duration of the
+    // callback. Transmit and receive scratch buffers are separate, so calling
+    // prepareForSendingRawMessageView synchronously from inside `onMessage` is
+    // safe.
+    template <typename Callback>
+    bool handleIncomingRawPacketView(const char *bytes, size_t size, Callback &&onMessage) {
+        auto *cb = std::addressof(onMessage);
+        return handleIncomingRawPacketViewImpl(
+            bytes,
+            size,
+            [](void *ctx, rtc::ArrayView<const uint8_t> message) {
+                (*static_cast<decltype(cb)>(ctx))(message);
+            },
+            const_cast<void *>(static_cast<const void *>(cb)));
+    }
 
     absl::optional<rtc::CopyOnWriteBuffer> encryptRawPacket(rtc::CopyOnWriteBuffer const &buffer);
     absl::optional<rtc::CopyOnWriteBuffer> decryptRawPacket(rtc::CopyOnWriteBuffer const &buffer);
@@ -65,10 +94,18 @@ private:
     };
 
     bool enoughSpaceInPacket(const rtc::CopyOnWriteBuffer &buffer, size_t amount) const;
+    bool enoughSpaceInPacket(size_t currentSize, size_t amount) const;
     size_t packetLimit() const;
     size_t fullNotAckedLength() const;
     void appendAcksToSend(rtc::CopyOnWriteBuffer &buffer);
+    void appendAcksToSend(rtc::Buffer &buffer);
     void appendAdditionalMessages(rtc::CopyOnWriteBuffer &buffer);
+    void appendAdditionalMessages(rtc::Buffer &buffer);
+    bool handleIncomingRawPacketViewImpl(
+        const char *bytes,
+        size_t size,
+        void (*callback)(void *, rtc::ArrayView<const uint8_t>),
+        void *context);
     EncryptedPacket encryptPrepared(const rtc::CopyOnWriteBuffer &buffer);
     bool registerIncomingCounter(uint32_t incomingCounter);
     absl::optional<DecryptedPacket> processPacket(const rtc::Buffer &fullBuffer, uint32_t packetSeq);
@@ -105,6 +142,11 @@ private:
     std::function<void(int delayMs, int cause)> _requestSendService;
     bool _resendTimerActive = false;
     bool _sendAcksTimerActive = false;
+
+    webrtc::SequenceChecker _sequenceChecker;
+    rtc::Buffer _txPlaintextScratch;
+    rtc::Buffer _txCiphertextScratch;
+    rtc::Buffer _rxPlaintextScratch;
 
 };
 
