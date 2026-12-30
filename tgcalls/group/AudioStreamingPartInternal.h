@@ -34,6 +34,8 @@ public:
     std::vector<ChannelUpdate> const &getChannelUpdates() const;
     std::map<std::string, int32_t> getEndpointMapping() const;
 
+    static bool convertFrameToPcm(const AVFrame *frame, int &channelCount, std::vector<int16_t> &pcmBuffer, int &outSampleCount);
+
 private:
     void fillPcmBuffer(AudioStreamingPartPersistentDecoder &persistentDecoder);
 

@@ -5,6 +5,22 @@
 
 namespace tgcalls {
 
+namespace {
+
+bool isSupportedSampleFormat(AVSampleFormat format) {
+    switch (format) {
+    case AV_SAMPLE_FMT_S16:
+    case AV_SAMPLE_FMT_S16P:
+    case AV_SAMPLE_FMT_FLT:
+    case AV_SAMPLE_FMT_FLTP:
+        return true;
+    default:
+        return false;
+    }
+}
+
+}
+
 WrappedCodecParameters::WrappedCodecParameters(AVCodecParameters const *codecParameters) {
     _value = avcodec_parameters_alloc();
     avcodec_parameters_copy(_value, codecParameters);
@@ -40,23 +56,25 @@ public:
         const AVCodec *codec = avcodec_find_decoder(codecParameters->codec_id);
         if (codec) {
             _codecContext = avcodec_alloc_context3(codec);
-            int ret = avcodec_parameters_to_context(_codecContext, codecParameters);
-            if (ret < 0) {
-                avcodec_free_context(&_codecContext);
-                _codecContext = nullptr;
-            } else {
-                _codecContext->pkt_timebase = timeBase;
-
-#if LIBAVFORMAT_VERSION_MAJOR >= 59
-                _channelCount = _codecContext->ch_layout.nb_channels;
-#else
-                _channelCount = _codecContext->channels;
-#endif
-
-                ret = avcodec_open2(_codecContext, codec, nullptr);
+            if (_codecContext) {
+                int ret = avcodec_parameters_to_context(_codecContext, codecParameters);
                 if (ret < 0) {
                     avcodec_free_context(&_codecContext);
                     _codecContext = nullptr;
+                } else {
+                    _codecContext->pkt_timebase = timeBase;
+
+#if LIBAVFORMAT_VERSION_MAJOR >= 59
+                    _channelCount = _codecContext->ch_layout.nb_channels;
+#else
+                    _channelCount = _codecContext->channels;
+#endif
+
+                    ret = avcodec_open2(_codecContext, codec, nullptr);
+                    if (ret < 0) {
+                        avcodec_free_context(&_codecContext);
+                        _codecContext = nullptr;
+                    }
                 }
             }
         }
@@ -72,17 +90,24 @@ public:
     }
     
     int decode(AVPacket &packet, AVFrame *frame) {
+        if (!_codecContext) {
+            return -1;
+        }
+
         int ret = avcodec_send_packet(_codecContext, &packet);
         if (ret < 0) {
             return ret;
         }
 
-        int bytesPerSample = av_get_bytes_per_sample(_codecContext->sample_fmt);
-        if (bytesPerSample != 2 && bytesPerSample != 4) {
+        if (!isSupportedSampleFormat(_codecContext->sample_fmt)) {
             return -1;
         }
 
         ret = avcodec_receive_frame(_codecContext, frame);
+        if (ret == 0 && frame && !isSupportedSampleFormat(static_cast<AVSampleFormat>(frame->format))) {
+            av_frame_unref(frame);
+            return -1;
+        }
         return ret;
     }
 
@@ -126,6 +151,10 @@ void AudioStreamingPartPersistentDecoder::maybeReset(AVCodecParameters const *co
 }
 
 int AudioStreamingPartPersistentDecoder::decode(AVCodecParameters const *codecParameters, AVRational timeBase, AVPacket &packet, AVFrame *frame) {
+    if (!codecParameters) {
+        return -1;
+    }
+
     maybeReset(codecParameters, timeBase);
     
     if (!_state) {
