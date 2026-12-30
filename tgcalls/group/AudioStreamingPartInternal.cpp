@@ -11,6 +11,7 @@ extern "C" {
 
 #include <string>
 #include <bitset>
+#include <limits>
 #include <set>
 #include <map>
 
@@ -270,6 +271,110 @@ std::map<std::string, int32_t> AudioStreamingPartInternal::getEndpointMapping() 
     return _endpointMapping;
 }
     
+bool AudioStreamingPartInternal::convertFrameToPcm(const AVFrame *frame, int &channelCount, std::vector<int16_t> &pcmBuffer, int &outSampleCount) {
+    if (!frame) {
+        return false;
+    }
+
+    const int nbSamples = frame->nb_samples;
+    if (nbSamples <= 0) {
+        return false;
+    }
+
+#if LIBAVFORMAT_VERSION_MAJOR >= 59
+    const int frameChannelCount = frame->ch_layout.nb_channels;
+#else
+    const int frameChannelCount = frame->channels;
+#endif
+
+    if (frameChannelCount <= 0 || frameChannelCount > AV_NUM_DATA_POINTERS) {
+        return false;
+    }
+
+    if (channelCount != 0 && frameChannelCount != channelCount) {
+        return false;
+    }
+
+    if (nbSamples > std::numeric_limits<int>::max() / frameChannelCount) {
+        return false;
+    }
+    const size_t totalSamples = static_cast<size_t>(nbSamples) * static_cast<size_t>(frameChannelCount);
+    if (totalSamples > std::numeric_limits<size_t>::max() / sizeof(int16_t)) {
+        return false;
+    }
+
+    switch (frame->format) {
+    case AV_SAMPLE_FMT_S16:
+    case AV_SAMPLE_FMT_FLT: {
+        if (!frame->data[0]) {
+            return false;
+        }
+    } break;
+
+    case AV_SAMPLE_FMT_S16P:
+    case AV_SAMPLE_FMT_FLTP: {
+        for (int channel = 0; channel < frameChannelCount; ++channel) {
+            if (!frame->data[channel]) {
+                return false;
+            }
+        }
+    } break;
+
+    default: {
+        RTC_LOG(LS_WARNING) << "AudioStreamingPartInternal: unexpected sample_fmt " << frame->format;
+        return false;
+    } break;
+    }
+
+    if (channelCount == 0) {
+        channelCount = frameChannelCount;
+    }
+
+    if (pcmBuffer.size() < totalSamples) {
+        pcmBuffer.resize(totalSamples);
+    }
+
+    switch (frame->format) {
+    case AV_SAMPLE_FMT_S16: {
+        memcpy(pcmBuffer.data(), frame->data[0], totalSamples * sizeof(int16_t));
+    } break;
+
+    case AV_SAMPLE_FMT_S16P: {
+        int16_t *to = pcmBuffer.data();
+        for (int sample = 0; sample < nbSamples; ++sample) {
+            for (int channel = 0; channel < frameChannelCount; ++channel) {
+                const int16_t *shortChannel = reinterpret_cast<const int16_t *>(frame->data[channel]);
+                *to++ = shortChannel[sample];
+            }
+        }
+    } break;
+
+    case AV_SAMPLE_FMT_FLT: {
+        const float *floatData = reinterpret_cast<const float *>(frame->data[0]);
+        for (size_t i = 0; i < totalSamples; ++i) {
+            pcmBuffer[i] = sampleFloatToInt16(floatData[i]);
+        }
+    } break;
+
+    case AV_SAMPLE_FMT_FLTP: {
+        int16_t *to = pcmBuffer.data();
+        for (int sample = 0; sample < nbSamples; ++sample) {
+            for (int channel = 0; channel < frameChannelCount; ++channel) {
+                const float *floatChannel = reinterpret_cast<const float *>(frame->data[channel]);
+                *to++ = sampleFloatToInt16(floatChannel[sample]);
+            }
+        }
+    } break;
+
+    default: {
+        return false;
+    } break;
+    }
+
+    outSampleCount = nbSamples;
+    return true;
+}
+
 void AudioStreamingPartInternal::fillPcmBuffer(AudioStreamingPartPersistentDecoder &persistentDecoder) {
     _pcmBufferSampleSize = 0;
     _pcmBufferSampleOffset = 0;
@@ -277,7 +382,7 @@ void AudioStreamingPartInternal::fillPcmBuffer(AudioStreamingPartPersistentDecod
     if (_didReadToEnd) {
         return;
     }
-    if (!_inputFormatContext) {
+    if (!_inputFormatContext || !_frame) {
         _didReadToEnd = true;
         return;
     }
@@ -309,95 +414,12 @@ void AudioStreamingPartInternal::fillPcmBuffer(AudioStreamingPartPersistentDecod
         _didReadToEnd = true;
         return;
     }
-    
-    if (_channelCount == 0) {
-#if LIBAVFORMAT_VERSION_MAJOR >= 59
-        _channelCount = _frame->ch_layout.nb_channels;
-#else
-        _channelCount = _frame->channels;
-#endif
-    }
-    
-    if (_channelCount == 0) {
-        _didReadToEnd = true;
-        return;
-    }
-    
-#if LIBAVFORMAT_VERSION_MAJOR >= 59
-    if (_frame->ch_layout.nb_channels != _channelCount || _frame->ch_layout.nb_channels > 8) {
-#else
-    if (_frame->channels != _channelCount || _frame->channels > 8) {
-#endif
+
+    if (!convertFrameToPcm(_frame, _channelCount, _pcmBuffer, _pcmBufferSampleSize)) {
         _didReadToEnd = true;
         return;
     }
 
-#if LIBAVFORMAT_VERSION_MAJOR >= 59
-    if (_pcmBuffer.size() < _frame->nb_samples * _frame->ch_layout.nb_channels) {
-        _pcmBuffer.resize(_frame->nb_samples * _frame->ch_layout.nb_channels);
-    }
-#else
-    if (_pcmBuffer.size() < _frame->nb_samples * _frame->channels) {
-        _pcmBuffer.resize(_frame->nb_samples * _frame->channels);
-    }
-#endif
-
-    switch (_frame->format) {
-    case AV_SAMPLE_FMT_S16: {
-#if LIBAVFORMAT_VERSION_MAJOR >= 59
-        memcpy(_pcmBuffer.data(), _frame->data[0], _frame->nb_samples * 2 * _frame->ch_layout.nb_channels);
-#else
-        memcpy(_pcmBuffer.data(), _frame->data[0], _frame->nb_samples * 2 * _frame->channels);
-#endif
-    } break;
-
-    case AV_SAMPLE_FMT_S16P: {
-        int16_t *to = _pcmBuffer.data();
-        for (int sample = 0; sample < _frame->nb_samples; ++sample) {
-#if LIBAVFORMAT_VERSION_MAJOR >= 59
-            for (int channel = 0; channel < _frame->ch_layout.nb_channels; ++channel) {
-#else
-            for (int channel = 0; channel < _frame->channels; ++channel) {
-#endif
-                int16_t *shortChannel = (int16_t*)_frame->data[channel];
-                *to++ = shortChannel[sample];
-            }
-        }
-    } break;
-
-    case AV_SAMPLE_FMT_FLT: {
-        float *floatData = (float *)&_frame->data[0];
-#if LIBAVFORMAT_VERSION_MAJOR >= 59
-        for (int i = 0; i < _frame->nb_samples * _frame->ch_layout.nb_channels; i++) {
-            _pcmBuffer[i] = sampleFloatToInt16(floatData[i]);
-        }
-#else
-        for (int i = 0; i < _frame->nb_samples * _frame->channels; i++) {
-            _pcmBuffer[i] = sampleFloatToInt16(floatData[i]);
-        }
-#endif
-    } break;
-
-    case AV_SAMPLE_FMT_FLTP: {
-        int16_t *to = _pcmBuffer.data();
-        for (int sample = 0; sample < _frame->nb_samples; ++sample) {
-#if LIBAVFORMAT_VERSION_MAJOR >= 59
-            for (int channel = 0; channel < _frame->ch_layout.nb_channels; ++channel) {
-#else
-            for (int channel = 0; channel < _frame->channels; ++channel) {
-#endif
-                float *floatChannel = (float*)_frame->data[channel];
-                *to++ = sampleFloatToInt16(floatChannel[sample]);
-            }
-        }
-    } break;
-
-    default: {
-        RTC_FATAL() << "Unexpected sample_fmt";
-    } break;
-    }
-
-    _pcmBufferSampleSize = _frame->nb_samples;
     _pcmBufferSampleOffset = 0;
 }
 
