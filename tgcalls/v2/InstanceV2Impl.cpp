@@ -64,6 +64,7 @@
 #include "ExternalSignalingConnection.h"
 #include "SignalingSctpConnection.h"
 #include "utils/gzip.h"
+#include "utils/SignalingLogSummary.h"
 #include "v2/CustomParameters.h"
 
 namespace tgcalls {
@@ -1255,7 +1256,7 @@ public:
     }
 
     void sendRawSignalingMessage(std::vector<uint8_t> const &data) {
-        RTC_LOG(LS_INFO) << "sendSignalingMessage: " << std::string(data.begin(), data.end());
+        RTC_LOG(LS_INFO) << "sendSignalingMessage: " << formatSignalingPayloadForLog(data);
 
         if (_signalingConnection && _signalingEncryptedConnection) {
             switch (_signalingProtocolVersion) {
@@ -1694,7 +1695,7 @@ public:
     }
 
     void processSignalingData(const std::vector<uint8_t> &data) {
-        RTC_LOG(LS_INFO) << "processSignalingData: " << std::string(data.begin(), data.end());
+        RTC_LOG(LS_INFO) << "processSignalingData: " << formatSignalingPayloadForLog(data);
 
         const auto message = signaling::Message::parse(data);
         if (!message) {
@@ -1748,7 +1749,11 @@ public:
             for (const auto &candidate : candidatesList->iceCandidates) {
                 webrtc::JsepIceCandidate parseCandidate{ std::string(), 0 };
                 if (!parseCandidate.Initialize(candidate.sdpString, nullptr)) {
+#if defined(TGCALLS_LOG_SENSITIVE_SIGNALING)
                     RTC_LOG(LS_ERROR) << "Could not parse candidate: " << candidate.sdpString;
+#else
+                    RTC_LOG(LS_ERROR) << "Could not parse candidate (" << candidate.sdpString.size() << " bytes)";
+#endif
                     continue;
                 }
                     
@@ -1879,14 +1884,14 @@ public:
         }
         auto data = message.serialize();
         std::string stringData(data.begin(), data.end());
-        RTC_LOG(LS_INFO) << "sendDataChannelMessage: " << stringData;
+        RTC_LOG(LS_INFO) << "sendDataChannelMessage: " << formatSignalingPayloadForLog(stringData);
         _networking->perform([stringData = std::move(stringData)](InstanceNetworking *networking) {
             networking->sendDataChannelMessage(stringData);
         });
     }
 
     void onDataChannelMessage(std::string const &message) {
-        RTC_LOG(LS_INFO) << "dataChannelMessage received: " << message;
+        RTC_LOG(LS_INFO) << "dataChannelMessage received: " << formatSignalingPayloadForLog(message);
         std::vector<uint8_t> data(message.begin(), message.end());
         processSignalingData(data);
     }
@@ -2265,8 +2270,10 @@ InstanceV2Impl::InstanceV2Impl(Descriptor &&descriptor) {
     }
 #ifdef DEBUG
     rtc::LogMessage::LogToDebug(rtc::LS_VERBOSE);
-#else
+#elif defined(TGCALLS_LOG_SENSITIVE_SIGNALING)
     rtc::LogMessage::LogToDebug(rtc::LS_INFO);
+#else
+    rtc::LogMessage::LogToDebug(rtc::LS_WARNING);
 #endif
     rtc::LogMessage::SetLogToStderr(false);
     if (_logSink) {

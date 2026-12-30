@@ -854,9 +854,9 @@ public:
             auto iceCandidate = webrtc::CreateIceCandidate(bundleMid, 0, c);
             if (iceCandidate) {
                 if (!_peerConnection->AddIceCandidate(iceCandidate.get())) {
-                    RTC_LOG(LS_WARNING) << "GroupRef: Failed to add ICE candidate " << candidate.ip << ":" << candidate.port;
+                    RTC_LOG(LS_WARNING) << "GroupRef: Failed to add ICE candidate " << c.address().ToSensitiveString();
                 } else {
-                    RTC_LOG(LS_INFO) << "GroupRef: Added ICE candidate " << candidate.ip << ":" << candidate.port;
+                    RTC_LOG(LS_INFO) << "GroupRef: Added ICE candidate " << c.address().ToSensitiveString();
                 }
             }
         }

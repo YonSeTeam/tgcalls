@@ -70,6 +70,7 @@
 
 #include "third-party/json11.hpp"
 #include "utils/gzip.h"
+#include "utils/SignalingLogSummary.h"
 
 namespace tgcalls {
 namespace {
@@ -770,7 +771,7 @@ public:
     }
 
     void sendRawSignalingMessage(std::vector<uint8_t> const &data) {
-        RTC_LOG(LS_INFO) << "sendSignalingMessage: " << std::string(data.begin(), data.end());
+        RTC_LOG(LS_INFO) << "sendSignalingMessage: " << formatSignalingPayloadForLog(data);
 
         if (_signalingConnection && _signalingEncryptedConnection) {
             // Always V3 protocol: gzip + encryptRawPacket
@@ -974,7 +975,7 @@ public:
     }
 
     void processSignalingData(const std::vector<uint8_t> &data) {
-        RTC_LOG(LS_INFO) << "processSignalingData: " << std::string(data.begin(), data.end());
+        RTC_LOG(LS_INFO) << "processSignalingData: " << formatSignalingPayloadForLog(data);
 
         const auto parsedMessage = signaling::Message::parse(data);
         if (!parsedMessage) {
@@ -1594,7 +1595,11 @@ InstanceV2CompatImpl::InstanceV2CompatImpl(Descriptor &&descriptor) {
     if (descriptor.config.logPath.data.size() != 0) {
         _logSink = std::make_unique<LogSinkImpl>(descriptor.config.logPath);
     }
+#if defined(DEBUG) || defined(TGCALLS_LOG_SENSITIVE_SIGNALING)
     rtc::LogMessage::LogToDebug(rtc::LS_INFO);
+#else
+    rtc::LogMessage::LogToDebug(rtc::LS_WARNING);
+#endif
     rtc::LogMessage::SetLogToStderr(false);
     if (_logSink) {
         rtc::LogMessage::AddLogToStream(_logSink.get(), rtc::LS_INFO);

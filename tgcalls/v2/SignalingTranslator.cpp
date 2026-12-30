@@ -261,7 +261,11 @@ std::vector<std::unique_ptr<webrtc::IceCandidateInterface>> SignalingTranslator:
         if (iceCandidate) {
             result.emplace_back(std::unique_ptr<webrtc::IceCandidateInterface>(iceCandidate));
         } else {
+#if defined(TGCALLS_LOG_SENSITIVE_SIGNALING)
             RTC_LOG(LS_ERROR) << "SignalingTranslator: Could not parse candidate: " << candidate.sdpString;
+#else
+            RTC_LOG(LS_ERROR) << "SignalingTranslator: Could not parse candidate (" << candidate.sdpString.size() << " bytes)";
+#endif
         }
     }
 

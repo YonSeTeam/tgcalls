@@ -79,8 +79,11 @@ They exist only because `tgcalls_core` is built with
 
 The P1 wire-parity diff is re-runnable via
 `tools/parity/p1_diff.py RUN_A.log RUN_B.log` (offer/answer JSON-layer diff),
-fed by `--log-file` captures. Compare a pump run against a stock-vs-stock
-baseline run; MATCH on offer and answer is the parity criterion.
+fed by `--log-file` captures from binaries built with
+`-DTGCALLS_LOG_SENSITIVE_SIGNALING` (disabled by default in release builds,
+where signaling payloads are summarized to `@type` and byte length). Compare a
+pump run against a stock-vs-stock baseline run; MATCH on offer and answer is
+the parity criterion.
 
 To experiment with a variant core: subclass `ReferenceCallCore` (override the
 protected hooks — see `VariantCallCore.{h,cpp}`), add a `*_core_factory.cpp`

@@ -2,7 +2,9 @@
 """p1_diff.py RUN_A.log RUN_B.log — compare offer/answer SDP at the JSON layer.
 Extracts outbound signaling JSON from stock ('sendSignalingMessage: ') and
 pump ('[core] signaling out: ') log lines; normalizes per-run-random SDP
-lines; MATCH required for offer and answer."""
+lines; MATCH required for offer and answer.
+Note: target binaries must be built with -DTGCALLS_LOG_SENSITIVE_SIGNALING
+so full plaintext signaling JSON is emitted to the log file."""
 import json, re, sys
 
 PATTERNS = [re.compile(r"sendSignalingMessage: (\{.*)$"),

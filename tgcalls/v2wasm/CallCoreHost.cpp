@@ -29,6 +29,7 @@
 #include "v2/ExternalSignalingConnection.h"
 #include "v2/SignalingSctpConnection.h"
 #include "v2/CustomParameters.h"
+#include "utils/SignalingLogSummary.h"
 #include "v2wasm/CoreBase64.h"
 #include "v2wasm/EmbeddedCoreModule.h"
 #include "v2wasm/NativeCoreBackend.h"
@@ -840,7 +841,7 @@ void CallCoreHost::executeCommand(json11::Json const &command) {
             _remoteBatteryLevelIsLowUpdated(command["low"].bool_value());
         }
     } else if (type == "log") {
-        RTC_LOG(LS_INFO) << "[core] " << coreStringField(command, "message");
+        RTC_LOG(LS_INFO) << "[core] " << formatCoreLogMessageForLog(coreStringField(command, "message"));
     } else if (type == "stats_log") {
         _pendingStatsLogJson = coreStringField(command, "json");
     } else if (type == "close") {
@@ -1386,7 +1387,7 @@ void CallCoreHost::executeDcSend(json11::Json const &command) {
             emitErrorEvent("bad dc payload", "dc_send");
             return;
         }
-        RTC_LOG(LS_INFO) << "CallCoreHost dc_send: [" << label << "] " << data;
+        RTC_LOG(LS_INFO) << "CallCoreHost dc_send: [" << label << "] " << formatSignalingPayloadForLog(data);
         it->second.channel->Send(webrtc::DataBuffer(data));
     }
     it->second.lastBufferedAmount = it->second.channel->buffered_amount();
