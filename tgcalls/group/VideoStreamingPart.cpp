@@ -5,6 +5,7 @@
 #include "api/video/i420_buffer.h"
 
 #include "AVIOContextImpl.h"
+#include "VideoStreamingFrameValidation.h"
 #include "platform/PlatformInterface.h"
 
 #include <string>
@@ -607,7 +608,12 @@ public:
     }
 
     absl::optional<VideoStreamingPartFrame> convertCurrentFrame() {
-        auto platformFrameBuffer = PlatformInterface::SharedInstance()->createPlatformFrameFromData(_frame.frame());
+        AVFrame *frame = _frame.frame();
+        if (!frame) {
+            RTC_LOG(LS_ERROR) << "VideoStreamingPart: decoded AVFrame is null";
+            return absl::nullopt;
+        }
+        auto platformFrameBuffer = PlatformInterface::SharedInstance()->createPlatformFrameFromData(frame);
         if (platformFrameBuffer) {
             auto videoFrame = webrtc::VideoFrame::Builder()
                 .set_video_frame_buffer(platformFrameBuffer)
@@ -616,15 +622,25 @@ public:
 
             return VideoStreamingPartFrame(_endpointId, videoFrame, _frame.pts(_videoStream, _firstFramePts), _frameIndex);
         } else {
+            if (!isValidI420AVFrame(frame)) {
+                RTC_LOG(LS_ERROR)
+                    << "VideoStreamingPart: rejecting invalid AVFrame"
+                    << " format=" << frame->format
+                    << " size=" << frame->width << "x" << frame->height
+                    << " planes=" << (frame->data[0] != nullptr) << "," << (frame->data[1] != nullptr) << "," << (frame->data[2] != nullptr)
+                    << " linesize=" << frame->linesize[0] << "," << frame->linesize[1] << "," << frame->linesize[2];
+                av_frame_unref(frame);
+                return absl::nullopt;
+            }
             webrtc::scoped_refptr<webrtc::I420Buffer> i420Buffer = webrtc::I420Buffer::Copy(
-                _frame.frame()->width,
-                _frame.frame()->height,
-                _frame.frame()->data[0],
-                _frame.frame()->linesize[0],
-                _frame.frame()->data[1],
-                _frame.frame()->linesize[1],
-                _frame.frame()->data[2],
-                _frame.frame()->linesize[2]
+                frame->width,
+                frame->height,
+                frame->data[0],
+                frame->linesize[0],
+                frame->data[1],
+                frame->linesize[1],
+                frame->data[2],
+                frame->linesize[2]
             );
             if (i420Buffer) {
                 auto videoFrame = webrtc::VideoFrame::Builder()
@@ -634,6 +650,7 @@ public:
 
                 return VideoStreamingPartFrame(_endpointId, videoFrame, _frame.pts(_videoStream, _firstFramePts), _frameIndex);
             } else {
+                av_frame_unref(frame);
                 return absl::nullopt;
             }
         }
