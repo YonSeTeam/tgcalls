@@ -1,6 +1,7 @@
 #include "AudioStreamingPart.h"
 
 #include "AudioStreamingPartInternal.h"
+#include "AudioStreamingPartValidation.h"
 
 #include "rtc_base/logging.h"
 #include "rtc_base/third_party/base64/base64.h"
@@ -13,15 +14,6 @@
 namespace tgcalls {
 
 class AudioStreamingPartState {
-    struct ChannelMapping {
-        uint32_t ssrc = 0;
-        int channelIndex = 0;
-
-        ChannelMapping(uint32_t ssrc_, int channelIndex_) :
-            ssrc(ssrc_), channelIndex(channelIndex_) {
-        }
-    };
-
 public:
     AudioStreamingPartState(std::vector<uint8_t> &&data, std::string const &container, bool isSingleChannel) :
     _isSingleChannel(isSingleChannel),
@@ -69,19 +61,18 @@ public:
         std::vector<AudioStreamingPart::StreamingPartChannel> resultChannels;
 
         if (_isSingleChannel) {
-            for (int i = 0; i < readResult.numChannels; i++) {
-                AudioStreamingPart::StreamingPartChannel emptyPart;
-                emptyPart.ssrc = i + 1;
-                resultChannels.push_back(emptyPart);
-            }
-
-            for (int i = 0; i < readResult.numChannels; i++) {
-                auto channel = resultChannels.begin() + i;
-                int sourceChannelIndex = i;
-                for (int j = 0; j < readResult.numSamples; j++) {
-                    channel->pcmData.push_back(_pcm10ms[sourceChannelIndex + j * readResult.numChannels]);
+            if (readResult.numChannels > 0) {
+                for (int i = 0; i < readResult.numChannels; i++) {
+                    AudioStreamingPart::StreamingPartChannel emptyPart;
+                    emptyPart.ssrc = i + 1;
+                    resultChannels.push_back(emptyPart);
                 }
-                channel->numSamples += readResult.numSamples;
+
+                for (int i = 0; i < readResult.numChannels; i++) {
+                    auto channel = resultChannels.begin() + i;
+                    appendChannelPcmOrSilence(_pcm10ms, readResult.numSamples, readResult.numChannels, i, channel->pcmData);
+                    channel->numSamples += readResult.numSamples;
+                }
             }
         } else {
             for (const auto ssrc : _allSsrcs) {
@@ -94,17 +85,11 @@ public:
                 auto mappedChannelIndex = getCurrentMappedChannelIndex(channel.ssrc);
 
                 if (mappedChannelIndex) {
-                    int sourceChannelIndex = mappedChannelIndex.value();
-                    for (int j = 0; j < readResult.numSamples; j++) {
-                        channel.pcmData.push_back(_pcm10ms[sourceChannelIndex + j * readResult.numChannels]);
-                    }
-                    channel.numSamples += readResult.numSamples;
+                    appendChannelPcmOrSilence(_pcm10ms, readResult.numSamples, readResult.numChannels, mappedChannelIndex.value(), channel.pcmData);
                 } else {
-                    for (int j = 0; j < readResult.numSamples; j++) {
-                        channel.pcmData.push_back(0);
-                    }
-                    channel.numSamples += readResult.numSamples;
+                    channel.pcmData.insert(channel.pcmData.end(), static_cast<size_t>(readResult.numSamples), 0);
                 }
+                channel.numSamples += readResult.numSamples;
             }
         }
 
@@ -119,24 +104,14 @@ public:
 
 private:
     absl::optional<int> getCurrentMappedChannelIndex(uint32_t ssrc) {
-        for (const auto &it : _currentChannelMapping) {
-            if (it.ssrc == ssrc) {
-                return it.channelIndex;
-            }
+        if (const auto channelIndex = getMappedAudioChannelIndex(_currentChannelMapping, ssrc)) {
+            return channelIndex.value();
         }
         return absl::nullopt;
     }
 
     void updateCurrentMapping(uint32_t ssrc, int channelIndex) {
-        for (int i = (int)_currentChannelMapping.size() - 1; i >= 0; i--) {
-            const auto &entry = _currentChannelMapping[i];
-            if (entry.ssrc == ssrc && entry.channelIndex == channelIndex) {
-                return;
-            } else if (entry.ssrc == ssrc || entry.channelIndex == channelIndex) {
-                _currentChannelMapping.erase(_currentChannelMapping.begin() + i);
-            }
-        }
-        _currentChannelMapping.emplace_back(ssrc, channelIndex);
+        updateAudioChannelMapping(_currentChannelMapping, ssrc, channelIndex);
     }
 
 private:
@@ -145,7 +120,7 @@ private:
     std::set<uint32_t> _allSsrcs;
 
     std::vector<int16_t> _pcm10ms;
-    std::vector<ChannelMapping> _currentChannelMapping;
+    std::vector<AudioChannelMapping> _currentChannelMapping;
     int _frameIndex = 0;
     int _remainingMilliseconds = 0;
 

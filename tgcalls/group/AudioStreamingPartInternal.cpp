@@ -1,4 +1,5 @@
 #include "AudioStreamingPartInternal.h"
+#include "AudioStreamingPartValidation.h"
 
 #include "rtc_base/logging.h"
 #include "rtc_base/third_party/base64/base64.h"
@@ -44,56 +45,8 @@ std::vector<std::string> splitString(const std::string &s, char delim) {
     return elems;
 }
 
-static absl::optional<uint32_t> readInt32(std::string const &data, int &offset) {
-    if (offset + 4 > data.length()) {
-        return absl::nullopt;
-    }
-
-    int32_t value = 0;
-    memcpy(&value, data.data() + offset, 4);
-    offset += 4;
-
-    return value;
-}
-
 std::vector<AudioStreamingPartInternal::ChannelUpdate> parseChannelUpdates(std::string const &data, int &offset) {
-    std::vector<AudioStreamingPartInternal::ChannelUpdate> result;
-
-    auto channels = readInt32(data, offset);
-    if (!channels) {
-        return {};
-    }
-
-    auto count = readInt32(data, offset);
-    if (!count) {
-        return {};
-    }
-
-    for (int i = 0; i < count.value(); i++) {
-        auto frameIndex = readInt32(data, offset);
-        if (!frameIndex) {
-            return {};
-        }
-
-        auto channelId = readInt32(data, offset);
-        if (!channelId) {
-            return {};
-        }
-
-        auto ssrc = readInt32(data, offset);
-        if (!ssrc) {
-            return {};
-        }
-
-        AudioStreamingPartInternal::ChannelUpdate update;
-        update.frameIndex = frameIndex.value();
-        update.id = channelId.value();
-        update.ssrc = ssrc.value();
-
-        result.push_back(update);
-    }
-
-    return result;
+    return parseAudioChannelUpdates<AudioStreamingPartInternal::ChannelUpdate>(data, offset);
 }
 
 }
@@ -318,15 +271,15 @@ void AudioStreamingPartInternal::fillPcmBuffer(AudioStreamingPartPersistentDecod
 #endif
     }
     
-    if (_channelCount == 0) {
+    if (_channelCount <= 0) {
         _didReadToEnd = true;
         return;
     }
     
 #if LIBAVFORMAT_VERSION_MAJOR >= 59
-    if (_frame->ch_layout.nb_channels != _channelCount || _frame->ch_layout.nb_channels > 8) {
+    if (_frame->ch_layout.nb_channels != _channelCount || _frame->ch_layout.nb_channels > kMaxAudioStreamingChannels) {
 #else
-    if (_frame->channels != _channelCount || _frame->channels > 8) {
+    if (_frame->channels != _channelCount || _frame->channels > kMaxAudioStreamingChannels) {
 #endif
         _didReadToEnd = true;
         return;
