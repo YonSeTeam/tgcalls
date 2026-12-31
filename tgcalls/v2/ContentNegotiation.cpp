@@ -3,7 +3,9 @@
 #include "rtc_base/rtc_certificate_generator.h"
 #include "media/base/media_engine.h"
 
+#include <algorithm>
 #include <sstream>
+#include <unordered_set>
 
 namespace tgcalls {
 
@@ -156,9 +158,16 @@ std::string ContentNegotiationContext::addOutgoingChannel(signaling::MediaConten
 }
 
 void ContentNegotiationContext::removeOutgoingChannel(std::string const &id) {
-    for (size_t i = 0; i < _outgoingChannels.size(); i++) {
+    for (size_t i = 0; i < _outgoingChannelDescriptions.size(); i++) {
         if (_outgoingChannelDescriptions[i].description.mid == id) {
             _outgoingChannelDescriptions.erase(_outgoingChannelDescriptions.begin() + i);
+
+            _outgoingChannels.erase(
+                std::remove_if(_outgoingChannels.begin(), _outgoingChannels.end(), [&id](const OutgoingChannel &channel) {
+                    return channel.id == id;
+                }),
+                _outgoingChannels.end()
+            );
 
             _needNegotiation = true;
 
@@ -585,10 +594,13 @@ void ContentNegotiationContext::setAnswer(std::unique_ptr<ContentNegotiationCont
 
     _outgoingChannels.clear();
 
+    std::unordered_set<std::string> matchedChannelIds;
     for (const auto &content : answer->contents) {
         for (const auto &pendingChannel : _outgoingChannelDescriptions) {
             if (pendingChannel.ssrc != 0 && content.ssrc == pendingChannel.ssrc) {
-                _outgoingChannels.emplace_back(pendingChannel.description.mid, content);
+                if (matchedChannelIds.insert(pendingChannel.description.mid).second) {
+                    _outgoingChannels.emplace_back(pendingChannel.description.mid, content);
+                }
 
                 break;
             }
