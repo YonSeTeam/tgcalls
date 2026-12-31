@@ -31,7 +31,6 @@ public:
     std::vector<uint8_t> _fileData;
     int _fileReadPosition = 0;
 
-    std::vector<uint8_t> _buffer;
     AVIOContext *_context = nullptr;
 };
 
