@@ -60,6 +60,7 @@
 #include "v2/SignalingSctpConnection.h"
 #include "v2/ReflectorRelayPortFactory.h"
 #include "v2/CustomParameters.h"
+#include "FailClosedDnsResolver.h"
 #ifdef WEBRTC_IOS
 #include "platform/darwin/iOS/tgcalls_audio_device_module_ios.h"
 #endif
@@ -626,6 +627,7 @@ public:
         }
 
         peerConnectionDependencies.allocator = std::move(portAllocator);
+        peerConnectionDependencies.async_dns_resolver_factory = std::make_unique<FailClosedAsyncDnsResolverFactory>();
 
         webrtc::PeerConnectionInterface::RTCConfiguration peerConnectionConfiguration;
         if (_enableP2P) {
@@ -1132,7 +1134,7 @@ public:
 
         if (_peerConnection->local_description() && _peerConnection->remote_description()) {
             for (const auto &candidate : _pendingIceCandidates) {
-                if (candidate) {
+                if (candidate && isAllowedRemoteIceCandidate(candidate.get(), /*allowSyntheticReflector=*/true)) {
                     _peerConnection->AddIceCandidate(candidate.get());
                 }
             }

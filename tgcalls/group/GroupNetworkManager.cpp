@@ -3,7 +3,7 @@
 #include "p2p/base/basic_packet_socket_factory.h"
 #include "p2p/client/basic_port_allocator.h"
 #include "p2p/base/p2p_transport_channel.h"
-#include "p2p/base/basic_async_resolver_factory.h"
+#include "FailClosedDnsResolver.h"
 #include "api/packet_socket_factory.h"
 #include "rtc_base/rtc_certificate_generator.h"
 #include "p2p/base/ice_credentials_iterator.h"
@@ -354,7 +354,7 @@ _anyActivityUpdated(anyActivityUpdated) {
 
     _socketFactory.reset(new rtc::BasicPacketSocketFactory(_threads->getNetworkThread()->socketserver()));
     _networkManager = std::make_unique<rtc::BasicNetworkManager>(_networkMonitorFactory.get(), _threads->getNetworkThread()->socketserver());
-    _asyncResolverFactory = std::make_unique<webrtc::BasicAsyncDnsResolverFactory>();
+    _asyncResolverFactory = std::make_unique<FailClosedAsyncDnsResolverFactory>();
 
     _dtlsSrtpTransport = std::make_unique<WrappedDtlsSrtpTransport>(true, fieldTrials, [this](webrtc::RtpPacketReceived const &packet, bool isUnresolved) {
         this->RtpPacketReceived_n(packet, isUnresolved);
@@ -525,6 +525,10 @@ void GroupNetworkManager::setRemoteParams(PeerIceParameters const &remoteIcePara
     _transportChannel->SetRemoteIceParameters(parameters);
 
     for (const auto &candidate : iceCandidates) {
+        if (!isAllowedRemoteCandidate(candidate, /*allowSyntheticReflector=*/false)) {
+            RTC_LOG(LS_WARNING) << "GroupNetworkManager: dropping remote candidate with unresolved hostname";
+            continue;
+        }
         _transportChannel->AddRemoteCandidate(candidate);
     }
 

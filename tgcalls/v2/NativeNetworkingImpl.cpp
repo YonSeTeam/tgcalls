@@ -3,7 +3,7 @@
 #include "p2p/base/basic_packet_socket_factory.h"
 #include "p2p/client/basic_port_allocator.h"
 #include "p2p/base/p2p_transport_channel.h"
-#include "p2p/base/basic_async_resolver_factory.h"
+#include "FailClosedDnsResolver.h"
 #include "api/packet_socket_factory.h"
 #include "rtc_base/rtc_certificate_generator.h"
 #include "p2p/base/ice_credentials_iterator.h"
@@ -519,7 +519,11 @@ _dataChannelMessageReceived(configuration.dataChannelMessageReceived) {
         _networkManager = std::make_unique<rtc::BasicNetworkManager>(_networkMonitorFactory.get(), _threads->getNetworkThread()->socketserver());
     }
     
-    _asyncResolverFactory = std::make_unique<webrtc::BasicAsyncDnsResolverFactory>();
+    const bool allowHostnameIceServers = !_proxy.has_value()
+        && getCustomParameterBoolDefaultTrue(_customParameters, "network_reference_allow_hostname_ice_servers");
+    _asyncResolverFactory = std::make_unique<FailClosedAsyncDnsResolverFactory>(
+        buildAllowedIceServerHostnames(_rtcServers, _proxy.has_value(), allowHostnameIceServers)
+    );
     
     if (getCustomParameterBool(_customParameters, "network_use_mtproto")) {
         
@@ -808,6 +812,10 @@ void NativeNetworkingImpl::addCandidates(std::vector<cricket::Candidate> const &
             if (absl::EndsWith(candidate.address().hostname(), ".reflector")) {
                 continue;
             }
+        }
+        if (!isAllowedRemoteCandidate(candidate, /*allowSyntheticReflector=*/!standaloneReflectorMode)) {
+            RTC_LOG(LS_WARNING) << "NativeNetworkingImpl: dropping remote candidate with unresolved hostname";
+            continue;
         }
         
         _transportChannel->AddRemoteCandidate(candidate);

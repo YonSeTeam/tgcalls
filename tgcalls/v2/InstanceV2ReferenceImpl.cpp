@@ -60,6 +60,7 @@
 #include "v2/ReflectorRelayPortFactory.h"
 #include "v2/MtProtoIceTransport.h"
 #include "v2/CustomParameters.h"
+#include "FailClosedDnsResolver.h"
 #ifdef WEBRTC_IOS
 #include "platform/darwin/iOS/tgcalls_audio_device_module_ios.h"
 #endif
@@ -712,7 +713,11 @@ public:
         peerConnectionConfiguration.audio_jitter_buffer_fast_accelerate = true;
         peerConnectionConfiguration.prioritize_most_likely_ice_candidate_pairs = true;
 
-        const bool allowHostnameIceServers = getCustomParameterBoolDefaultTrue(_customParameters, "network_reference_allow_hostname_ice_servers");
+        const bool allowHostnameIceServers = !_proxy
+            && getCustomParameterBoolDefaultTrue(_customParameters, "network_reference_allow_hostname_ice_servers");
+        peerConnectionDependencies.async_dns_resolver_factory = std::make_unique<FailClosedAsyncDnsResolverFactory>(
+            buildAllowedIceServerHostnames(_rtcServers, _proxy != nullptr, allowHostnameIceServers)
+        );
 
         for (auto &server : _rtcServers) {
             if (server.isTcp) {
@@ -1262,6 +1267,10 @@ public:
             if (iceCandidate) {
                 std::unique_ptr<webrtc::IceCandidateInterface> candidarePtr;
                 candidarePtr.reset(iceCandidate);
+                if (!isAllowedRemoteIceCandidate(candidarePtr.get(), /*allowSyntheticReflector=*/true)) {
+                    RTC_LOG(LS_WARNING) << "InstanceV2ReferenceImpl: dropping remote candidate with unresolved hostname";
+                    return;
+                }
 
                 _pendingIceCandidates.push_back(std::move(candidarePtr));
                 maybeCommitPendingIceCandidates();
@@ -1338,8 +1347,9 @@ public:
     }
     
     void handleRemoteSdp(std::string const &type, std::string const &sdp) {
+        const std::string sanitizedSdp = sanitizeRemoteSdpCandidates(sdp, /*allowSyntheticReflector=*/true);
         webrtc::SdpParseError sdpParseError;
-        std::unique_ptr<webrtc::SessionDescriptionInterface> remoteDescription(webrtc::CreateSessionDescription(type, sdp, &sdpParseError));
+        std::unique_ptr<webrtc::SessionDescriptionInterface> remoteDescription(webrtc::CreateSessionDescription(type, sanitizedSdp, &sdpParseError));
         if (!remoteDescription) {
             RTC_LOG(LS_ERROR) << "Failed to parse remote SDP";
             return;
@@ -1396,7 +1406,7 @@ public:
 
         if (_peerConnection->local_description() && _peerConnection->remote_description()) {
             for (const auto &candidate : _pendingIceCandidates) {
-                if (candidate) {
+                if (candidate && isAllowedRemoteIceCandidate(candidate.get(), /*allowSyntheticReflector=*/true)) {
                     _peerConnection->AddIceCandidate(candidate.get());
                 }
             }
