@@ -34,6 +34,9 @@ public:
     }
     
     virtual ~TgCallsCryptStringImpl() override {
+        if (!_value.empty()) {
+            OPENSSL_cleanse(&_value[0], _value.size());
+        }
     }
     
     virtual size_t GetLength() const override {

@@ -98,6 +98,14 @@ _requestSendService(std::move(requestSendService)) {
     assert(_key.value != nullptr);
 }
 
+EncryptedConnection::~EncryptedConnection() {
+    for (auto &message : _myNotYetAckedMessages) {
+        if (message.data.size() > 0) {
+            OPENSSL_cleanse(message.data.MutableData(), message.data.size());
+        }
+    }
+}
+
 absl::optional<rtc::CopyOnWriteBuffer> EncryptedConnection::encryptRawPacket(rtc::CopyOnWriteBuffer const &buffer) {
     auto seq = ++_counter;
 
@@ -130,14 +138,16 @@ absl::optional<rtc::CopyOnWriteBuffer> EncryptedConnection::decryptRawPacket(rtc
     auto aesKeyIv = PrepareAesKeyIv(key, msgKey, x);
 
     auto decryptionBuffer = rtc::Buffer(dataSize);
+    ScopeCleanse decryptionBufferGuard(decryptionBuffer.data(), decryptionBuffer.size());
     AesProcessCtr(
         MemorySpan{ encryptedData, dataSize },
         decryptionBuffer.data(),
         std::move(aesKeyIv));
 
-    const auto msgKeyLarge = ConcatSHA256(
+    auto msgKeyLarge = ConcatSHA256(
         MemorySpan{ key + 88 + x, 32 },
         MemorySpan{ decryptionBuffer.data(), decryptionBuffer.size() });
+    ScopeCleanse msgKeyLargeGuard(msgKeyLarge);
     if (ConstTimeIsDifferent(msgKeyLarge.data() + 8, msgKey, 16)) {
         return absl::nullopt;
     }
@@ -178,14 +188,16 @@ absl::optional<rtc::CopyOnWriteBuffer> EncryptedConnection::decryptFullPlaintext
     auto aesKeyIv = PrepareAesKeyIv(key, msgKey, x);
 
     auto decryptionBuffer = rtc::Buffer(dataSize);
+    ScopeCleanse decryptionBufferGuard(decryptionBuffer.data(), decryptionBuffer.size());
     AesProcessCtr(
         MemorySpan{ encryptedData, dataSize },
         decryptionBuffer.data(),
         std::move(aesKeyIv));
 
-    const auto msgKeyLarge = ConcatSHA256(
+    auto msgKeyLarge = ConcatSHA256(
         MemorySpan{ key + 88 + x, 32 },
         MemorySpan{ decryptionBuffer.data(), decryptionBuffer.size() });
+    ScopeCleanse msgKeyLargeGuard(msgKeyLarge);
     if (ConstTimeIsDifferent(msgKeyLarge.data() + 8, msgKey, 16)) {
         return absl::nullopt;
     }
@@ -412,9 +424,10 @@ auto EncryptedConnection::encryptPrepared(const rtc::CopyOnWriteBuffer &buffer)
     const auto x = (_key.isOutgoing ? 0 : 8) + (_type == Type::Signaling ? 128 : 0);
     const auto key = _key.value->data();
 
-    const auto msgKeyLarge = ConcatSHA256(
+    auto msgKeyLarge = ConcatSHA256(
         MemorySpan{ key + 88 + x, 32 },
         MemorySpan{ buffer.data(), buffer.size() });
+    ScopeCleanse msgKeyLargeGuard(msgKeyLarge);
     const auto msgKey = result.bytes.data();
     memcpy(msgKey, msgKeyLarge.data() + 8, 16);
 
@@ -467,14 +480,16 @@ auto EncryptedConnection::handleIncomingPacket(const char *bytes, size_t size)
     auto aesKeyIv = PrepareAesKeyIv(key, msgKey, x);
 
     auto decryptionBuffer = rtc::Buffer(dataSize);
+    ScopeCleanse decryptionBufferGuard(decryptionBuffer.data(), decryptionBuffer.size());
     AesProcessCtr(
         MemorySpan{ encryptedData, dataSize },
         decryptionBuffer.data(),
         std::move(aesKeyIv));
 
-    const auto msgKeyLarge = ConcatSHA256(
+    auto msgKeyLarge = ConcatSHA256(
         MemorySpan{ key + 88 + x, 32 },
         MemorySpan{ decryptionBuffer.data(), decryptionBuffer.size() });
+    ScopeCleanse msgKeyLargeGuard(msgKeyLarge);
     if (ConstTimeIsDifferent(msgKeyLarge.data() + 8, msgKey, 16)) {
         return LogError("Bad incoming data hash.");
     }
@@ -502,14 +517,16 @@ absl::optional<EncryptedConnection::DecryptedRawPacket> EncryptedConnection::han
     auto aesKeyIv = PrepareAesKeyIv(key, msgKey, x);
 
     auto decryptionBuffer = rtc::Buffer(dataSize);
+    ScopeCleanse decryptionBufferGuard(decryptionBuffer.data(), decryptionBuffer.size());
     AesProcessCtr(
         MemorySpan{ encryptedData, dataSize },
         decryptionBuffer.data(),
         std::move(aesKeyIv));
 
-    const auto msgKeyLarge = ConcatSHA256(
+    auto msgKeyLarge = ConcatSHA256(
         MemorySpan{ key + 88 + x, 32 },
         MemorySpan{ decryptionBuffer.data(), decryptionBuffer.size() });
+    ScopeCleanse msgKeyLargeGuard(msgKeyLarge);
     if (ConstTimeIsDifferent(msgKeyLarge.data() + 8, msgKey, 16)) {
         return LogError("Bad incoming data hash.");
     }
@@ -774,6 +791,9 @@ void EncryptedConnection::ackMyMessage(uint32_t seq) {
         assert(i->data.size() >= 5);
         if (ReadSeq(i->data.cdata()) == seq) {
             type = uint8_t(i->data.cdata()[4]);
+            if (i->data.size() > 0) {
+                OPENSSL_cleanse(i->data.MutableData(), i->data.size());
+            }
             list.erase(i);
             break;
         }

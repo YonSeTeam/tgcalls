@@ -1,6 +1,7 @@
 #ifndef TGCALLS_INSTANCE_H
 #define TGCALLS_INSTANCE_H
 
+#include <array>
 #include <cstdint>
 #include <functional>
 #include <vector>
@@ -42,6 +43,8 @@ struct Proxy {
 	uint16_t port = 0;
 	std::string login;
 	std::string password;
+
+	~Proxy();
 };
 
 struct RtcServer {
@@ -52,6 +55,8 @@ struct RtcServer {
 	std::string password;
 	bool isTurn = false;
     bool isTcp = false;
+
+	~RtcServer();
 };
 
 enum class EndpointType {
@@ -72,6 +77,8 @@ struct Endpoint {
 	uint16_t port = 0;
 	EndpointType type = EndpointType{};
 	unsigned char peerTag[16] = { 0 };
+
+	~Endpoint();
 };
 
 enum class ProtocolVersion {
@@ -131,11 +138,11 @@ struct EncryptionKey {
 	std::shared_ptr<const std::array<uint8_t, kSize>> value;
 	bool isOutgoing = false;
 
+	static std::shared_ptr<std::array<uint8_t, kSize>> CreateBuffer();
+
     EncryptionKey(
 		std::shared_ptr<const std::array<uint8_t, kSize>> const value,
-		bool isOutgoing)
-	: value(value), isOutgoing(isOutgoing) {
-    }
+		bool isOutgoing);
 };
 
 enum class State {

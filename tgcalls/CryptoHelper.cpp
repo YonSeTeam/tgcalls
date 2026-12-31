@@ -8,12 +8,14 @@ namespace tgcalls {
 AesKeyIv PrepareAesKeyIv(const uint8_t *key, const uint8_t *msgKey, int x) {
 	auto result = AesKeyIv();
 
-	const auto sha256a = ConcatSHA256(
+	auto sha256a = ConcatSHA256(
 		MemorySpan{ msgKey, 16 },
 		MemorySpan{ key + x, 36 });
-	const auto sha256b = ConcatSHA256(
+	ScopeCleanse sha256aGuard(sha256a);
+	auto sha256b = ConcatSHA256(
 		MemorySpan{ key + 40 + x, 36 },
 		MemorySpan{ msgKey, 16 });
+	ScopeCleanse sha256bGuard(sha256b);
 	const auto aesKey = result.key.data();
 	const auto aesIv = result.iv.data();
 	memcpy(aesKey, sha256a.data(), 8);
@@ -27,13 +29,18 @@ AesKeyIv PrepareAesKeyIv(const uint8_t *key, const uint8_t *msgKey, int x) {
 }
 
 void AesProcessCtr(MemorySpan from, void *to, AesKeyIv &&aesKeyIv) {
+	ScopeCleanse aesKeyGuard(aesKeyIv.key);
+	ScopeCleanse aesIvGuard(aesKeyIv.iv);
+
 	auto aes = AES_KEY();
+	ScopeCleanse aesGuard(&aes, sizeof(aes));
 	AES_set_encrypt_key(
 		reinterpret_cast<const unsigned char*>(aesKeyIv.key.data()),
 		aesKeyIv.key.size() * CHAR_BIT,
 		&aes);
 
 	unsigned char ecountBuf[16] = { 0 };
+	ScopeCleanse ecountGuard(ecountBuf, sizeof(ecountBuf));
 	unsigned int offsetInBlock = 0;
 
 #ifdef OPENSSL_IS_BORINGSSL

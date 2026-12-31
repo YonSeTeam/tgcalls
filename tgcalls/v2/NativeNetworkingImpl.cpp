@@ -27,6 +27,10 @@
 #include "EncryptedConnection.h"
 #include "v2/CustomParameters.h"
 
+extern "C" {
+#include <openssl/crypto.h>
+} // extern "C"
+
 namespace tgcalls {
 
 namespace {
@@ -38,6 +42,9 @@ public:
     }
     
     virtual ~CryptStringImpl() override {
+        if (!_value.empty()) {
+            OPENSSL_cleanse(&_value[0], _value.size());
+        }
     }
     
     virtual size_t GetLength() const override {
