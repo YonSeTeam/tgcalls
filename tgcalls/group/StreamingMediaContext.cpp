@@ -1,6 +1,7 @@
 #include "StreamingMediaContext.h"
 
 #include "AudioStreamingPart.h"
+#include "StreamingAudioLevelFrame.h"
 #include "VideoStreamingPart.h"
 
 #include "absl/types/optional.h"
@@ -384,8 +385,15 @@ public:
                     std::vector<webrtc::AudioFrame *> audioFrames;
 
                     for (const auto &audioChannel : audioChannels) {
+                        if (audioChannel.pcmData.empty()) {
+                            continue;
+                        }
+                        const size_t frameSamples = clampAudioFrameSamples(
+                            audioChannel.pcmData.size(),
+                            static_cast<size_t>(webrtc::AudioFrame::kMaxDataSizeSamples)
+                        );
                         webrtc::AudioFrame *frame = new webrtc::AudioFrame();
-                        frame->UpdateFrame(0, audioChannel.pcmData.data(), audioChannel.pcmData.size(), 48000, webrtc::AudioFrame::SpeechType::kNormalSpeech, webrtc::AudioFrame::VADActivity::kVadActive);
+                        frame->UpdateFrame(0, audioChannel.pcmData.data(), frameSamples, 48000, webrtc::AudioFrame::SpeechType::kNormalSpeech, webrtc::AudioFrame::VADActivity::kVadActive);
 
                         auto volumeIt = _volumeBySsrc.find(audioChannel.ssrc);
                         if (volumeIt != _volumeBySsrc.end()) {
@@ -397,6 +405,10 @@ public:
 
                         audioFrames.push_back(frame);
                         processAudioLevel(audioChannel.ssrc, audioChannel.pcmData);
+                    }
+
+                    if (audioFrames.empty()) {
+                        continue;
                     }
 
                     webrtc::AudioFrame frameOut;
@@ -557,9 +569,15 @@ public:
             return;
         }
 
+        std::array<int16_t, kAudioLevelFrameSamples> paddedSamples{};
+        int16_t const *frameSamples = nullptr;
+        if (!prepareAudioLevelFrame(samples, paddedSamples, frameSamples)) {
+            return;
+        }
+
         webrtc::AudioBuffer buffer(48000, 1, 48000, 1, 48000, 1);
         webrtc::StreamConfig config(48000, 1);
-        buffer.CopyFrom(samples.data(), config);
+        buffer.CopyFrom(frameSamples, config);
 
         std::pair<float, bool> vadResult = std::make_pair(0.0f, false);
         auto vad = _audioVadMap.find(ssrc);
