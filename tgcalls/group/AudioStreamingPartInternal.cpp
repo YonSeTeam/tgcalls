@@ -120,6 +120,12 @@ _avIoContext(std::move(fileData)) {
     }
 
     _inputFormatContext->pb = _avIoContext.getContext();
+    if (!_inputFormatContext->pb) {
+        avformat_free_context(_inputFormatContext);
+        _inputFormatContext = nullptr;
+        _didReadToEnd = true;
+        return;
+    }
 
     if ((ret = avformat_open_input(&_inputFormatContext, "", inputFormat, nullptr)) < 0) {
         _didReadToEnd = true;

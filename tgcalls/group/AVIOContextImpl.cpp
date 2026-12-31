@@ -4,9 +4,15 @@
 #include "rtc_base/third_party/base64/base64.h"
 #include "api/video/i420_buffer.h"
 
+#include <algorithm>
+#include <cstring>
 #include <string>
 #include <set>
 #include <map>
+
+extern "C" {
+#include <libavutil/mem.h>
+}
 
 namespace tgcalls {
 
@@ -49,12 +55,22 @@ int64_t AVIOContextImplSeek(void *opaque, int64_t offset, int whence) {
 
 AVIOContextImpl::AVIOContextImpl(std::vector<uint8_t> &&fileData) :
 _fileData(std::move(fileData)) {
-    _buffer.resize(4 * 1024);
-    _context = avio_alloc_context(_buffer.data(), (int)_buffer.size(), 0, this, &AVIOContextImplRead, NULL, &AVIOContextImplSeek);
+    constexpr int kBufferSize = 4 * 1024;
+    unsigned char *buffer = static_cast<unsigned char *>(av_malloc(kBufferSize));
+    if (!buffer) {
+        return;
+    }
+    _context = avio_alloc_context(buffer, kBufferSize, 0, this, &AVIOContextImplRead, nullptr, &AVIOContextImplSeek);
+    if (!_context) {
+        av_free(buffer);
+    }
 }
 
 AVIOContextImpl::~AVIOContextImpl() {
-    avio_context_free(&_context);
+    if (_context) {
+        av_freep(&_context->buffer);
+        avio_context_free(&_context);
+    }
 }
 
 AVIOContext *AVIOContextImpl::getContext() const {
