@@ -1,8 +1,8 @@
 #include "utils/gzip.h"
 
+#include <algorithm>
+#include <limits>
 #include <zlib.h>
-
-#include "rtc_base/copy_on_write_buffer.h"
 
 namespace tgcalls {
 namespace {
@@ -59,43 +59,83 @@ absl::optional<std::vector<uint8_t>> gunzipData(std::vector<uint8_t> const &data
     if (!isGzip(data)) {
         return absl::nullopt;
     }
-
-    z_stream stream;
-    stream.zalloc = Z_NULL;
-    stream.zfree = Z_NULL;
-    stream.avail_in = (uint)data.size();
-    stream.next_in = (Bytef *)data.data();
-    stream.total_out = 0;
-    stream.avail_out = 0;
-
-    std::vector<uint8_t> output;
-    if (inflateInit2(&stream, 47) == Z_OK) {
-        int status = Z_OK;
-        output.resize(data.size() * 2);
-        while (status == Z_OK) {
-            if (sizeLimit > 0 && stream.total_out > sizeLimit) {
-                inflateEnd(&stream);
-                return absl::nullopt;
-            }
-
-            if (stream.total_out >= output.size()) {
-                output.resize(output.size() + data.size() / 2);
-            }
-            stream.next_out = (uint8_t *)output.data() + stream.total_out;
-            stream.avail_out = (uInt)(output.size() - stream.total_out);
-            status = inflate(&stream, Z_SYNC_FLUSH);
-        }
-        if (inflateEnd(&stream) == Z_OK) {
-            if (status == Z_STREAM_END) {
-                output.resize(stream.total_out);
-            }
-        }
-    }
-
-    if (sizeLimit > 0 && output.size() > sizeLimit) {
+    if (data.size() > std::numeric_limits<uint>::max()) {
         return absl::nullopt;
     }
 
+    z_stream stream{};
+    stream.zalloc = Z_NULL;
+    stream.zfree = Z_NULL;
+    stream.opaque = Z_NULL;
+    stream.avail_in = static_cast<uint>(data.size());
+    stream.next_in = const_cast<Bytef *>(data.data());
+    stream.total_out = 0;
+    stream.avail_out = 0;
+
+    if (inflateInit2(&stream, 47) != Z_OK) {
+        return absl::nullopt;
+    }
+
+    size_t initialSize = (data.size() > std::numeric_limits<size_t>::max() / 2)
+        ? std::numeric_limits<size_t>::max()
+        : data.size() * 2;
+    if (sizeLimit > 0 && initialSize > sizeLimit) {
+        initialSize = sizeLimit;
+    }
+
+    std::vector<uint8_t> output(initialSize);
+    size_t totalOut = 0;
+    int status = Z_OK;
+    while (status == Z_OK) {
+        if (sizeLimit > 0 && totalOut == sizeLimit) {
+            uint8_t probe = 0;
+            stream.next_out = &probe;
+            stream.avail_out = 1;
+            status = inflate(&stream, Z_SYNC_FLUSH);
+            if (stream.avail_out == 0) {
+                inflateEnd(&stream);
+                return absl::nullopt;
+            }
+            continue;
+        }
+
+        if (totalOut == output.size()) {
+            size_t nextSize = 0;
+            if (output.size() > std::numeric_limits<size_t>::max() / 2) {
+                if (sizeLimit > 0) {
+                    nextSize = sizeLimit;
+                } else {
+                    inflateEnd(&stream);
+                    return absl::nullopt;
+                }
+            } else {
+                nextSize = output.size() * 2;
+                if (sizeLimit > 0 && nextSize > sizeLimit) {
+                    nextSize = sizeLimit;
+                }
+            }
+            if (nextSize <= output.size()) {
+                inflateEnd(&stream);
+                return absl::nullopt;
+            }
+            output.resize(nextSize);
+        }
+
+        const size_t remaining = output.size() - totalOut;
+        const uint availOut = static_cast<uint>(
+            std::min<size_t>(remaining, std::numeric_limits<uint>::max()));
+        stream.next_out = output.data() + totalOut;
+        stream.avail_out = availOut;
+        status = inflate(&stream, Z_SYNC_FLUSH);
+        totalOut += static_cast<size_t>(availOut - stream.avail_out);
+    }
+
+    const int endStatus = inflateEnd(&stream);
+    if (endStatus != Z_OK || status != Z_STREAM_END) {
+        return absl::nullopt;
+    }
+
+    output.resize(totalOut);
     return output;
 }
 
