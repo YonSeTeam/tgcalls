@@ -37,6 +37,7 @@ let package = Package(
                       "tgcalls/platform/darwin/CustomExternalCapturer.mm",
                       "tgcalls/platform/darwin/CustomExternalCapturer.h",
                       "tgcalls/group/StreamingAudioRendererTest.cpp",
+                      "tests",
                       "tgcalls/legacy/InstanceImplLegacy.h",
                       "tgcalls/legacy/InstanceImplLegacy.cpp"
                      ],
