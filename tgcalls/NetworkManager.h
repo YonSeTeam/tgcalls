@@ -18,7 +18,7 @@
 #include <memory>
 
 namespace rtc {
-class BasicPacketSocketFactory;
+class PacketSocketFactory;
 class BasicNetworkManager;
 class PacketTransportInternal;
 struct NetworkRoute;
@@ -98,7 +98,7 @@ private:
 	std::function<void(Message &&)> _sendSignalingMessage;
 
     std::unique_ptr<rtc::NetworkMonitorFactory> _networkMonitorFactory;
-	std::unique_ptr<rtc::BasicPacketSocketFactory> _socketFactory;
+	std::unique_ptr<rtc::PacketSocketFactory> _socketFactory;
 	std::unique_ptr<rtc::BasicNetworkManager> _networkManager;
     std::unique_ptr<webrtc::TurnCustomizer> _turnCustomizer;
     std::unique_ptr<cricket::RelayPortFactoryInterface> _relayPortFactory;
