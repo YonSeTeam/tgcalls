@@ -13,6 +13,7 @@
 #include "rtc_base/network_monitor_factory.h"
 
 #include "TurnCustomizerImpl.h"
+#include "ProxyDnsResolver.h"
 #include "platform/PlatformInterface.h"
 
 extern "C" {
@@ -108,7 +109,13 @@ NetworkManager::~NetworkManager() {
 }
 
 void NetworkManager::start() {
-    _socketFactory.reset(new rtc::BasicPacketSocketFactory(_thread->socketserver()));
+    const bool hasProxy = (_proxy != nullptr);
+    auto basicSocketFactory = std::make_unique<rtc::BasicPacketSocketFactory>(_thread->socketserver());
+    if (hasProxy) {
+        _socketFactory = std::make_unique<ProxySafePacketSocketFactory>(std::move(basicSocketFactory), true);
+    } else {
+        _socketFactory = std::move(basicSocketFactory);
+    }
 
     _networkManager = std::make_unique<rtc::BasicNetworkManager>(_networkMonitorFactory.get(), _thread->socketserver());
     
@@ -175,7 +182,11 @@ void NetworkManager::start() {
 
     _portAllocator->SetConfiguration(stunServers, turnServers, 2, webrtc::NO_PRUNE, _turnCustomizer.get());
 
-    _asyncResolverFactory = std::make_unique<webrtc::BasicAsyncDnsResolverFactory>();
+    if (hasProxy) {
+        _asyncResolverFactory = std::make_unique<ProxyFailClosedAsyncDnsResolverFactory>();
+    } else {
+        _asyncResolverFactory = std::make_unique<webrtc::BasicAsyncDnsResolverFactory>();
+    }
 
     webrtc::IceTransportInit iceTransportInit;
     iceTransportInit.set_port_allocator(_portAllocator.get());
@@ -231,6 +242,10 @@ void NetworkManager::receiveSignalingMessage(DecryptedMessage &&message) {
     }
 
 	for (const auto &candidate : list->candidates) {
+		if (shouldDropProxiedRemoteCandidate(candidate, _proxy != nullptr)) {
+			RTC_LOG(LS_WARNING) << "NetworkManager: dropping unresolved remote hostname candidate while proxy is active";
+			continue;
+		}
 		_transportChannel->AddRemoteCandidate(candidate);
 	}
 }

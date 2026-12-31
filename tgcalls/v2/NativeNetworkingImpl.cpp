@@ -25,6 +25,7 @@
 #include "ReflectorPort.h"
 #include "FieldTrialsConfig.h"
 #include "EncryptedConnection.h"
+#include "ProxyDnsResolver.h"
 #include "v2/CustomParameters.h"
 
 namespace tgcalls {
@@ -165,9 +166,10 @@ private:
 
 class WrappedBasicPacketSocketFactory : public rtc::PacketSocketFactory {
 public:
-    WrappedBasicPacketSocketFactory(std::unique_ptr<rtc::BasicPacketSocketFactory> &&impl, bool standaloneReflectorMode) :
+    WrappedBasicPacketSocketFactory(std::unique_ptr<rtc::BasicPacketSocketFactory> &&impl, bool standaloneReflectorMode, bool blockLocalDns = false) :
     _impl(std::move(impl)),
-    _standaloneReflectorMode(standaloneReflectorMode) {
+    _standaloneReflectorMode(standaloneReflectorMode),
+    _blockLocalDns(blockLocalDns) {
     }
 
     virtual ~WrappedBasicPacketSocketFactory() {
@@ -211,11 +213,15 @@ public:
     }
 
     virtual std::unique_ptr<webrtc::AsyncDnsResolverInterface> CreateAsyncDnsResolver() override {
+        if (_blockLocalDns) {
+            return std::make_unique<ProxyFailClosedAsyncDnsResolver>();
+        }
         return _impl->CreateAsyncDnsResolver();
     }
 private:
     std::unique_ptr<rtc::BasicPacketSocketFactory> _impl;
     bool _standaloneReflectorMode = false;
+    bool _blockLocalDns = false;
 };
 
 class WrappedNetworkManager: public rtc::NetworkManager, public sigslot::has_slots<> {
@@ -511,15 +517,25 @@ _dataChannelMessageReceived(configuration.dataChannelMessageReceived) {
     _underlyingSocketFactory = _threads->getNetworkThread()->socketserver();
     
     _networkMonitorFactory = PlatformInterface::SharedInstance()->createNetworkMonitorFactory();
+    const bool hasProxy = _proxy.has_value();
     if (getCustomParameterBool(_customParameters, "network_standalone_reflectors")) {
-        _socketFactory = std::make_unique<WrappedBasicPacketSocketFactory>(std::make_unique<rtc::BasicPacketSocketFactory>(_threads->getNetworkThread()->socketserver()), true);
+        _socketFactory = std::make_unique<WrappedBasicPacketSocketFactory>(std::make_unique<rtc::BasicPacketSocketFactory>(_threads->getNetworkThread()->socketserver()), true, hasProxy);
         _networkManager = std::make_unique<WrappedNetworkManager>(_networkMonitorFactory.get(), _threads->getNetworkThread()->socketserver());
     } else {
-        _socketFactory = std::make_unique<rtc::BasicPacketSocketFactory>(_threads->getNetworkThread()->socketserver());
+        auto basicSocketFactory = std::make_unique<rtc::BasicPacketSocketFactory>(_threads->getNetworkThread()->socketserver());
+        if (hasProxy) {
+            _socketFactory = std::make_unique<ProxySafePacketSocketFactory>(std::move(basicSocketFactory), true);
+        } else {
+            _socketFactory = std::move(basicSocketFactory);
+        }
         _networkManager = std::make_unique<rtc::BasicNetworkManager>(_networkMonitorFactory.get(), _threads->getNetworkThread()->socketserver());
     }
     
-    _asyncResolverFactory = std::make_unique<webrtc::BasicAsyncDnsResolverFactory>();
+    if (hasProxy) {
+        _asyncResolverFactory = std::make_unique<ProxyFailClosedAsyncDnsResolverFactory>();
+    } else {
+        _asyncResolverFactory = std::make_unique<webrtc::BasicAsyncDnsResolverFactory>();
+    }
     
     if (getCustomParameterBool(_customParameters, "network_use_mtproto")) {
         
@@ -808,6 +824,10 @@ void NativeNetworkingImpl::addCandidates(std::vector<cricket::Candidate> const &
             if (absl::EndsWith(candidate.address().hostname(), ".reflector")) {
                 continue;
             }
+        }
+        if (shouldDropProxiedRemoteCandidate(candidate, _proxy.has_value())) {
+            RTC_LOG(LS_WARNING) << "NativeNetworkingImpl: dropping unresolved remote hostname candidate while proxy is active";
+            continue;
         }
         
         _transportChannel->AddRemoteCandidate(candidate);
