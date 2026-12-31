@@ -96,15 +96,23 @@ size_t RawTcpSocket::ProcessInput(rtc::ArrayView<const uint8_t> data) {
     if (bytes_left < 4)
       return processed_bytes;
 
-    uint32_t pkt_len = rtc::GetLE32(data.data() + processed_bytes);
-    if (bytes_left < 4 + pkt_len)
+    const size_t packet_len =
+        static_cast<size_t>(rtc::GetLE32(data.data() + processed_bytes));
+    if (packet_len > kMaxPacketSize) {
+      RTC_LOG(LS_WARNING) << "RawTcpSocket: packet length " << packet_len
+                          << " exceeds max packet size " << kMaxPacketSize;
+      SetError(EMSGSIZE);
+      Close();
+      return data.size();
+    }
+    if (bytes_left - 4 < packet_len)
       return processed_bytes;
 
     rtc::ReceivedPacket received_packet(
-        data.subview(processed_bytes + 4, pkt_len), remote_addr,
+        data.subview(processed_bytes + 4, packet_len), remote_addr,
         webrtc::Timestamp::Micros(rtc::TimeMicros()));
     NotifyPacketReceived(received_packet);
-    processed_bytes += 4 + pkt_len;
+    processed_bytes += size_t{4} + packet_len;
   }
 }
 
