@@ -25,6 +25,10 @@
 
 #include "RawTcpSocket.h"
 
+extern "C" {
+#include <openssl/crypto.h>
+} // extern "C"
+
 namespace tgcalls {
 
 namespace {
@@ -242,6 +246,13 @@ ReflectorPort::~ReflectorPort() {
 
     if (!SharedSocket()) {
         delete socket_;
+    }
+
+    if (!credentials_.password.empty()) {
+        OPENSSL_cleanse(&credentials_.password[0], credentials_.password.size());
+    }
+    if (peer_tag_.size() > 0) {
+        OPENSSL_cleanse(peer_tag_.MutableData(), peer_tag_.size());
     }
 }
 

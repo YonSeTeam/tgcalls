@@ -13,8 +13,70 @@ extern "C" {
 } // extern "C"
 
 #include <array>
+#include <cstddef>
+#include <string>
+#include <type_traits>
+#include <utility>
 
 namespace tgcalls {
+
+inline void SecureCleanse(void *ptr, size_t size) {
+	if (ptr && size > 0) {
+		OPENSSL_cleanse(ptr, size);
+	}
+}
+
+template <typename T, size_t N>
+inline void SecureCleanse(std::array<T, N> &arr) {
+	static_assert(
+		std::is_trivially_copyable<T>::value,
+		"SecureCleanse requires trivially copyable elements.");
+	SecureCleanse(arr.data(), arr.size() * sizeof(T));
+}
+
+template <typename T, size_t N>
+inline void SecureCleanse(T (&arr)[N]) {
+	static_assert(
+		std::is_trivially_copyable<T>::value,
+		"SecureCleanse requires trivially copyable elements.");
+	SecureCleanse(arr, sizeof(arr));
+}
+
+inline void SecureCleanse(std::string &str) {
+	if (!str.empty()) {
+		SecureCleanse(&str[0], str.size());
+	}
+}
+
+class ScopeCleanse {
+public:
+	ScopeCleanse(void *ptr, size_t size) :
+		_ptr(ptr),
+		_size(size) {
+	}
+
+	template <typename T, size_t N>
+	explicit ScopeCleanse(std::array<T, N> &arr) :
+		_ptr(arr.data()),
+		_size(arr.size() * sizeof(T)) {
+		static_assert(
+			std::is_trivially_copyable<T>::value,
+			"ScopeCleanse requires trivially copyable elements.");
+	}
+
+	~ScopeCleanse() {
+		SecureCleanse(_ptr, _size);
+	}
+
+	ScopeCleanse(const ScopeCleanse &) = delete;
+	ScopeCleanse &operator=(const ScopeCleanse &) = delete;
+	ScopeCleanse(ScopeCleanse &&) = delete;
+	ScopeCleanse &operator=(ScopeCleanse &&) = delete;
+
+private:
+	void *_ptr = nullptr;
+	size_t _size = 0;
+};
 
 struct MemorySpan {
 	MemorySpan(const void *data, size_t size) :
@@ -27,8 +89,31 @@ struct MemorySpan {
 };
 
 struct AesKeyIv {
-	std::array<uint8_t, 32> key;
-	std::array<uint8_t, 16> iv;
+	std::array<uint8_t, 32> key{};
+	std::array<uint8_t, 16> iv{};
+
+	AesKeyIv() = default;
+	AesKeyIv(const AesKeyIv &) = default;
+	AesKeyIv &operator=(const AesKeyIv &) = default;
+	AesKeyIv(AesKeyIv &&other) noexcept :
+		key(other.key),
+		iv(other.iv) {
+		SecureCleanse(other.key);
+		SecureCleanse(other.iv);
+	}
+	AesKeyIv &operator=(AesKeyIv &&other) noexcept {
+		if (this != &other) {
+			key = other.key;
+			iv = other.iv;
+			SecureCleanse(other.key);
+			SecureCleanse(other.iv);
+		}
+		return *this;
+	}
+	~AesKeyIv() {
+		SecureCleanse(key);
+		SecureCleanse(iv);
+	}
 };
 
 constexpr auto kSha256Size = size_t(SHA256_DIGEST_LENGTH);
@@ -55,6 +140,7 @@ inline std::array<uint8_t, kSha256Size> ConcatSHA256(Parts &&... parts) {
 
 	auto result = std::array<uint8_t, kSha256Size>();
 	auto context = SHA256_CTX();
+	ScopeCleanse contextGuard(&context, sizeof(context));
 	SHA256_Init(&context);
 	SHA256Update(&context, std::forward<Parts>(parts)...);
 	SHA256_Final(result.data(), &context);

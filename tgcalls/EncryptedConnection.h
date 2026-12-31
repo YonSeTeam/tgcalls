@@ -21,6 +21,7 @@ public:
         Type type,
         const EncryptionKey &key,
         std::function<void(int delayMs, int cause)> requestSendService);
+    ~EncryptedConnection();
 
     struct EncryptedPacket {
         std::vector<uint8_t> bytes;
