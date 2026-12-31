@@ -29,6 +29,7 @@
 #include "v2/ExternalSignalingConnection.h"
 #include "v2/SignalingSctpConnection.h"
 #include "v2/CustomParameters.h"
+#include "FailClosedDnsResolver.h"
 #include "v2wasm/CoreBase64.h"
 #include "v2wasm/EmbeddedCoreModule.h"
 #include "v2wasm/NativeCoreBackend.h"
@@ -485,6 +486,7 @@ CallCoreHost::CallCoreHost(Descriptor &&descriptor, std::shared_ptr<Threads> thr
 _threads(threads),
 _version(descriptor.version),
 _rtcServers(descriptor.rtcServers),
+_proxy(std::move(descriptor.proxy)),
 _enableP2P(descriptor.config.enableP2P),
 _encryptionKey(std::move(descriptor.encryptionKey)),
 _customParameters(descriptor.config.customParameters),
@@ -636,6 +638,7 @@ void CallCoreHost::start() {
         {"abiVersion", 1},
         {"isOutgoing", _encryptionKey.isOutgoing},
         {"enableP2P", _enableP2P},
+        {"hasProxy", _proxy != nullptr},
         {"customParameters", _customParameters},
         {"rtcServers", std::move(rtcServers)},
     }).dump();
@@ -922,8 +925,23 @@ void CallCoreHost::executePcCreate(json11::Json const &command) {
 
     peerConnectionDependencies.allocator = std::move(portAllocator);
 
+    const bool allowHostnameIceServers = !_proxy
+        && getCustomParameterBoolDefaultTrue(_parsedCustomParameters, "network_reference_allow_hostname_ice_servers");
+    peerConnectionDependencies.async_dns_resolver_factory = std::make_unique<FailClosedAsyncDnsResolverFactory>(
+        buildAllowedIceServerHostnames(_rtcServers, _proxy != nullptr, allowHostnameIceServers)
+    );
+
     webrtc::PeerConnectionInterface::RTCConfiguration peerConnectionConfiguration;
-    if (coreStringField(command, "iceTransportsType") == "all") {
+    const std::string requestedTransportType = coreStringField(command, "iceTransportsType");
+    const std::string effectiveTransportType = resolveCallCoreIceTransportsType(
+        _enableP2P,
+        _proxy != nullptr,
+        requestedTransportType
+    );
+    if (requestedTransportType == "all" && effectiveTransportType != "all") {
+        RTC_LOG(LS_WARNING) << "CallCoreHost: clamping iceTransportsType from 'all' to 'relay' in pc_create";
+    }
+    if (effectiveTransportType == "all") {
         peerConnectionConfiguration.type = webrtc::PeerConnectionInterface::IceTransportsType::kAll;
     } else {
         peerConnectionConfiguration.type = webrtc::PeerConnectionInterface::IceTransportsType::kRelay;
@@ -940,11 +958,28 @@ void CallCoreHost::executePcCreate(json11::Json const &command) {
 
     for (const auto &server : command["iceServers"].array_items()) {
         webrtc::PeerConnectionInterface::IceServer mappedServer;
+        bool hasTurnUrl = false;
         for (const auto &url : server["urls"].array_items()) {
-            mappedServer.urls.push_back(url.string_value());
+            const std::string uri = url.string_value();
+            if (!isAllowedCallCoreIceServerUri(uri, _rtcServers, _proxy != nullptr, allowHostnameIceServers)) {
+                RTC_LOG(LS_WARNING) << "CallCoreHost: rejecting guest ICE server URI in pc_create: " << uri;
+                continue;
+            }
+            IceServerUriParts uriParts;
+            if (parseIceServerUri(uri, uriParts) && uriParts.isTurn) {
+                hasTurnUrl = true;
+            }
+            mappedServer.urls.push_back(uri);
+        }
+        if (mappedServer.urls.empty()) {
+            continue;
         }
         mappedServer.username = coreStringField(server, "username");
         mappedServer.password = coreStringField(server, "password");
+        if (hasTurnUrl && (mappedServer.username.empty() || mappedServer.password.empty())) {
+            RTC_LOG(LS_WARNING) << "CallCoreHost: skipping guest TURN server with empty credentials in pc_create";
+            continue;
+        }
         peerConnectionConfiguration.servers.push_back(mappedServer);
     }
 
@@ -1006,22 +1041,52 @@ void CallCoreHost::executeSetConfiguration(json11::Json const &command) {
     // host chose at pc_create (sdp semantics, bundle policy, ...) survive.
     auto configuration = _peerConnection->GetConfiguration();
     if (command["iceTransportsType"].is_string()) {
-        configuration.type = (coreStringField(command, "iceTransportsType") == "all")
+        const std::string requestedTransportType = coreStringField(command, "iceTransportsType");
+        const std::string effectiveTransportType = resolveCallCoreIceTransportsType(
+            _enableP2P,
+            _proxy != nullptr,
+            requestedTransportType
+        );
+        if (requestedTransportType == "all" && effectiveTransportType != "all") {
+            RTC_LOG(LS_WARNING) << "CallCoreHost: clamping iceTransportsType from 'all' to 'relay' in pc_set_configuration";
+        }
+        configuration.type = (effectiveTransportType == "all")
             ? webrtc::PeerConnectionInterface::IceTransportsType::kAll
             : webrtc::PeerConnectionInterface::IceTransportsType::kRelay;
+    } else if (!_enableP2P || _proxy != nullptr) {
+        configuration.type = webrtc::PeerConnectionInterface::IceTransportsType::kRelay;
     }
     if (command["candidatePoolSize"].is_number()) {
         configuration.ice_candidate_pool_size = (int)command["candidatePoolSize"].number_value();
     }
     if (command["iceServers"].is_array()) {
+        const bool allowHostnameIceServers = !_proxy
+            && getCustomParameterBoolDefaultTrue(_parsedCustomParameters, "network_reference_allow_hostname_ice_servers");
         configuration.servers.clear();
         for (const auto &server : command["iceServers"].array_items()) {
             webrtc::PeerConnectionInterface::IceServer mappedServer;
+            bool hasTurnUrl = false;
             for (const auto &url : server["urls"].array_items()) {
-                mappedServer.urls.push_back(url.string_value());
+                const std::string uri = url.string_value();
+                if (!isAllowedCallCoreIceServerUri(uri, _rtcServers, _proxy != nullptr, allowHostnameIceServers)) {
+                    RTC_LOG(LS_WARNING) << "CallCoreHost: rejecting guest ICE server URI in pc_set_configuration: " << uri;
+                    continue;
+                }
+                IceServerUriParts uriParts;
+                if (parseIceServerUri(uri, uriParts) && uriParts.isTurn) {
+                    hasTurnUrl = true;
+                }
+                mappedServer.urls.push_back(uri);
+            }
+            if (mappedServer.urls.empty()) {
+                continue;
             }
             mappedServer.username = coreStringField(server, "username");
             mappedServer.password = coreStringField(server, "password");
+            if (hasTurnUrl && (mappedServer.username.empty() || mappedServer.password.empty())) {
+                RTC_LOG(LS_WARNING) << "CallCoreHost: skipping guest TURN server with empty credentials in pc_set_configuration";
+                continue;
+            }
             configuration.servers.push_back(mappedServer);
         }
     }
@@ -1107,8 +1172,9 @@ void CallCoreHost::executeSetRemoteDescription(json11::Json const &command) {
         return;
     }
     const auto sdpType = coreStringField(command, "sdpType");
+    const std::string sanitizedSdp = sanitizeRemoteSdpCandidates(coreStringField(command, "sdp"), /*allowSyntheticReflector=*/true);
     webrtc::SdpParseError sdpParseError;
-    std::unique_ptr<webrtc::SessionDescriptionInterface> remoteDescription(webrtc::CreateSessionDescription(sdpType, coreStringField(command, "sdp"), &sdpParseError));
+    std::unique_ptr<webrtc::SessionDescriptionInterface> remoteDescription(webrtc::CreateSessionDescription(sdpType, sanitizedSdp, &sdpParseError));
     if (!remoteDescription) {
         deliverEvent({ {"@type", "pc_set_remote_done"}, {"ok", false}, {"sdpType", sdpType} });
         emitErrorEvent("failed to parse remote SDP", "pc_set_remote_description");
@@ -1138,6 +1204,10 @@ void CallCoreHost::executeAddIceCandidate(json11::Json const &command) {
     if (iceCandidate) {
         std::unique_ptr<webrtc::IceCandidateInterface> candidatePtr;
         candidatePtr.reset(iceCandidate);
+        if (!isAllowedRemoteIceCandidate(candidatePtr.get(), /*allowSyntheticReflector=*/true)) {
+            RTC_LOG(LS_WARNING) << "CallCoreHost: dropping remote ICE candidate with unresolved hostname";
+            return;
+        }
         _peerConnection->AddIceCandidate(candidatePtr.get());
     } else {
         emitErrorEvent("failed to parse ICE candidate", "pc_add_ice_candidate");

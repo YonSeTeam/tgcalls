@@ -1,4 +1,5 @@
 #include "v2/SignalingTranslator.h"
+#include "FailClosedDnsResolver.h"
 
 #include "api/jsep_ice_candidate.h"
 #include "rtc_base/ssl_fingerprint.h"
@@ -259,7 +260,12 @@ std::vector<std::unique_ptr<webrtc::IceCandidateInterface>> SignalingTranslator:
         webrtc::SdpParseError parseError;
         webrtc::IceCandidateInterface *iceCandidate = webrtc::CreateIceCandidate("0", 0, candidate.sdpString, &parseError);
         if (iceCandidate) {
-            result.emplace_back(std::unique_ptr<webrtc::IceCandidateInterface>(iceCandidate));
+            std::unique_ptr<webrtc::IceCandidateInterface> candidatePtr(iceCandidate);
+            if (!isAllowedRemoteIceCandidate(candidatePtr.get(), /*allowSyntheticReflector=*/true)) {
+                RTC_LOG(LS_WARNING) << "SignalingTranslator: dropping remote candidate with unresolved hostname";
+                continue;
+            }
+            result.emplace_back(std::move(candidatePtr));
         } else {
             RTC_LOG(LS_ERROR) << "SignalingTranslator: Could not parse candidate: " << candidate.sdpString;
         }

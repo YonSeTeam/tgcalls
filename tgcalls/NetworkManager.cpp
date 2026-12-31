@@ -6,7 +6,7 @@
 #include "v2/ReflectorRelayPortFactory.h"
 #include "p2p/client/basic_port_allocator.h"
 #include "p2p/base/p2p_transport_channel.h"
-#include "p2p/base/basic_async_resolver_factory.h"
+#include "FailClosedDnsResolver.h"
 #include "api/packet_socket_factory.h"
 #include "p2p/base/ice_credentials_iterator.h"
 #include "api/jsep_ice_candidate.h"
@@ -175,7 +175,9 @@ void NetworkManager::start() {
 
     _portAllocator->SetConfiguration(stunServers, turnServers, 2, webrtc::NO_PRUNE, _turnCustomizer.get());
 
-    _asyncResolverFactory = std::make_unique<webrtc::BasicAsyncDnsResolverFactory>();
+    _asyncResolverFactory = std::make_unique<FailClosedAsyncDnsResolverFactory>(
+        buildAllowedIceServerHostnames(_rtcServers, _proxy != nullptr, true)
+    );
 
     webrtc::IceTransportInit iceTransportInit;
     iceTransportInit.set_port_allocator(_portAllocator.get());
@@ -231,6 +233,10 @@ void NetworkManager::receiveSignalingMessage(DecryptedMessage &&message) {
     }
 
 	for (const auto &candidate : list->candidates) {
+		if (!isAllowedRemoteCandidate(candidate, /*allowSyntheticReflector=*/true)) {
+			RTC_LOG(LS_WARNING) << "NetworkManager: dropping remote candidate with unresolved hostname";
+			continue;
+		}
 		_transportChannel->AddRemoteCandidate(candidate);
 	}
 }

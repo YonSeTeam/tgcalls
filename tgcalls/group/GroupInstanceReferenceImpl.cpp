@@ -41,6 +41,7 @@
 #endif
 
 #include "group/GroupJoinPayloadInternal.h"
+#include "FailClosedDnsResolver.h"
 
 #include "third-party/json11.hpp"
 
@@ -566,6 +567,7 @@ public:
         _socketFactory = std::make_unique<rtc::BasicPacketSocketFactory>(_threads->getNetworkThread()->socketserver());
         _networkManager = std::make_unique<rtc::BasicNetworkManager>(_networkMonitorFactory.get(), _threads->getNetworkThread()->socketserver());
         pcDeps.allocator = std::make_unique<cricket::BasicPortAllocator>(_networkManager.get(), _socketFactory.get());
+        pcDeps.async_dns_resolver_factory = std::make_unique<FailClosedAsyncDnsResolverFactory>();
 
         auto pcOrError = _peerConnectionFactory->CreatePeerConnectionOrError(config, std::move(pcDeps));
         if (!pcOrError.ok()) {
@@ -838,6 +840,10 @@ public:
         }
 
         for (const auto& candidate : _remoteTransport.candidates) {
+            if (!isNumericIpLiteral(candidate.ip)) {
+                RTC_LOG(LS_WARNING) << "GroupRef: Dropping remote ICE candidate with non-numeric IP host";
+                continue;
+            }
             int port = 0;
             try { port = std::stoi(candidate.port); } catch (...) { continue; }
             int priority = 0;
@@ -1095,7 +1101,12 @@ public:
         // Add ICE candidates.
         if (!bundleMids.empty()) {
             for (const auto& candidate : _remoteTransport.candidates) {
-                int port = std::stoi(candidate.port);
+                if (!isNumericIpLiteral(candidate.ip)) {
+                    RTC_LOG(LS_WARNING) << "GroupRef: Dropping remote answer ICE candidate with non-numeric IP host";
+                    continue;
+                }
+                int port = 0;
+                try { port = std::stoi(candidate.port); } catch (...) { continue; }
                 int priority = 0;
                 try { priority = std::stoi(candidate.priority); } catch (...) {}
 

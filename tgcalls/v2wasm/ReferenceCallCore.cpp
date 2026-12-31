@@ -3,6 +3,7 @@
 #include "v2wasm/CoreBase64.h"
 
 #include <algorithm>
+#include <cctype>
 #include <memory>
 
 namespace tgcalls {
@@ -22,6 +23,138 @@ constexpr int kVideoMaxBitrateBps = 1200 * 1024;    // stock: 1200 * 1024
 std::string stringField(json11::Json const &object, std::string const &key) {
     const auto &value = object[key];
     return value.is_string() ? value.string_value() : std::string();
+}
+
+bool isIpv4LiteralHost(std::string const &host) {
+    if (host.empty() || host.size() > 15) {
+        return false;
+    }
+    int parts = 0;
+    size_t pos = 0;
+    while (pos < host.size()) {
+        if (parts >= 4) {
+            return false;
+        }
+        size_t dot = host.find('.', pos);
+        size_t end = (dot == std::string::npos) ? host.size() : dot;
+        size_t len = end - pos;
+        if (len == 0 || len > 3 || (len > 1 && host[pos] == '0')) {
+            return false;
+        }
+        int octet = 0;
+        for (size_t i = pos; i < end; ++i) {
+            if (host[i] < '0' || host[i] > '9') {
+                return false;
+            }
+            octet = octet * 10 + (host[i] - '0');
+        }
+        if (octet > 255) {
+            return false;
+        }
+        ++parts;
+        if (dot == std::string::npos) {
+            break;
+        }
+        pos = dot + 1;
+        if (pos == host.size()) {
+            return false;
+        }
+    }
+    return parts == 4;
+}
+
+bool isIpv6LiteralHost(std::string const &rawHost) {
+    std::string host = rawHost;
+    if (host.size() >= 2 && host.front() == '[' && host.back() == ']') {
+        host = host.substr(1, host.size() - 2);
+    }
+    if (host.size() < 2 || host.size() > 45 || host.find(':') == std::string::npos) {
+        return false;
+    }
+    for (char c : host) {
+        if (!(std::isxdigit(static_cast<unsigned char>(c)) || c == ':' || c == '.')) {
+            return false;
+        }
+    }
+    bool seenDoubleColon = false;
+    int groupCount = 0;
+    size_t pos = 0;
+    if (host[0] == ':') {
+        if (host.size() < 2 || host[1] != ':') {
+            return false;
+        }
+        seenDoubleColon = true;
+        pos = 2;
+        if (pos == host.size()) {
+            return true;
+        }
+    }
+    while (pos < host.size()) {
+        size_t colon = host.find(':', pos);
+        std::string token = (colon == std::string::npos)
+            ? host.substr(pos)
+            : host.substr(pos, colon - pos);
+        if (token.empty()) {
+            return false;
+        }
+        if (token.find('.') != std::string::npos) {
+            if (colon != std::string::npos || !isIpv4LiteralHost(token)) {
+                return false;
+            }
+            groupCount += 2;
+            break;
+        }
+        if (token.size() > 4) {
+            return false;
+        }
+        for (char c : token) {
+            if (!std::isxdigit(static_cast<unsigned char>(c))) {
+                return false;
+            }
+        }
+        ++groupCount;
+        if (colon == std::string::npos) {
+            break;
+        }
+        pos = colon + 1;
+        if (pos == host.size()) {
+            return false;
+        }
+        if (host[pos] == ':') {
+            if (seenDoubleColon) {
+                return false;
+            }
+            seenDoubleColon = true;
+            ++pos;
+            if (pos == host.size()) {
+                break;
+            }
+            if (host[pos] == ':') {
+                return false;
+            }
+        }
+    }
+    return seenDoubleColon ? (groupCount < 8) : (groupCount == 8);
+}
+
+bool isNumericIpLiteralHost(std::string const &host) {
+    return isIpv4LiteralHost(host) || isIpv6LiteralHost(host);
+}
+
+bool isDisallowedSpecialHostname(std::string host) {
+    while (!host.empty() && host.back() == '.') {
+        host.pop_back();
+    }
+    for (char &ch : host) {
+        if (ch >= 'A' && ch <= 'Z') {
+            ch = static_cast<char>(ch - 'A' + 'a');
+        }
+    }
+    auto endsWith = [&](std::string const &suffix) {
+        return host.size() >= suffix.size()
+            && host.compare(host.size() - suffix.size(), suffix.size(), suffix) == 0;
+    };
+    return host == "local" || endsWith(".local") || host == "reflector" || endsWith(".reflector");
 }
 
 } // namespace
@@ -54,7 +187,19 @@ _emit(std::move(emit)) {
 
     this->emit({ {"@type", "core_ready"}, {"abiVersion", kAbiVersion} });
 
-    // Policy: map RtcServers to ICE servers (stock start() lines 641–685).
+    // Policy: map RtcServers to ICE servers (aligned with InstanceV2ReferenceImpl).
+    bool allowHostnameIceServers = !config["hasProxy"].bool_value();
+    if (allowHostnameIceServers) {
+        const auto customParamsStr = stringField(config, "customParameters");
+        if (!customParamsStr.empty()) {
+            std::string parsingError;
+            const auto customParams = json11::Json::parse(customParamsStr, parsingError);
+            if (customParams.is_object() && customParams["network_reference_allow_hostname_ice_servers"].is_bool()) {
+                allowHostnameIceServers = customParams["network_reference_allow_hostname_ice_servers"].bool_value();
+            }
+        }
+    }
+
     json11::Json::array iceServers;
     for (const auto &server : _rtcServers) {
         if (server["isTcp"].bool_value()) {
@@ -64,18 +209,30 @@ _emit(std::move(emit)) {
         if (rawHost.empty()) {
             continue;
         }
+        const bool isTurn = server["isTurn"].bool_value();
+        const auto login = stringField(server, "login");
+        const auto password = stringField(server, "password");
+        if (!isNumericIpLiteralHost(rawHost)) {
+            const bool isReflector = isTurn && login == "reflector";
+            if (!allowHostnameIceServers || isReflector || isDisallowedSpecialHostname(rawHost)) {
+                continue;
+            }
+        }
         // Stock validates via SocketAddress::IsComplete() and brackets IPv6
         // literals via HostAsURIString(); SocketAddress cannot cross the
         // boundary, so replicate the URI form here.
-        const auto host = (rawHost.find(':') != std::string::npos)
+        const auto host = (rawHost.find(':') != std::string::npos && rawHost.front() != '[')
             ? "[" + rawHost + "]"
             : rawHost;
         const auto port = std::to_string((int)server["port"].number_value());
-        if (server["isTurn"].bool_value()) {
+        if (isTurn) {
+            if (login.empty() || password.empty()) {
+                continue;
+            }
             iceServers.push_back(json11::Json::object{
                 {"urls", json11::Json::array{ "turn:" + host + ":" + port }},
-                {"username", stringField(server, "login")},
-                {"password", stringField(server, "password")},
+                {"username", login},
+                {"password", password},
             });
         } else {
             iceServers.push_back(json11::Json::object{

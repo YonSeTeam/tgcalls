@@ -91,6 +91,7 @@ private:
     // descriptor
     std::string _version;
     std::vector<RtcServer> _rtcServers;
+    std::unique_ptr<Proxy> _proxy;
     bool _enableP2P = false;
     EncryptionKey _encryptionKey;
     std::string _customParameters;
