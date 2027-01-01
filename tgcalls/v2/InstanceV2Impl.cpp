@@ -43,6 +43,7 @@
 #include "ThreadLocalObject.h"
 #include "Manager.h"
 #include "NetworkManager.h"
+#include "RelayPolicy.h"
 #include "VideoCaptureInterfaceImpl.h"
 #include "platform/PlatformInterface.h"
 #include "LogSinkImpl.h"
@@ -1924,6 +1925,9 @@ public:
     }
 
     void sendCandidate(const cricket::Candidate &candidate) {
+        if (!shouldAllowOutboundCandidate(candidate, _enableP2P, static_cast<bool>(_proxy))) {
+            return;
+        }
         cricket::Candidate patchedCandidate = candidate;
         patchedCandidate.set_component(1);
 

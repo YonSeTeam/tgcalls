@@ -25,6 +25,7 @@
 #include "ReflectorPort.h"
 #include "FieldTrialsConfig.h"
 #include "EncryptedConnection.h"
+#include "RelayPolicy.h"
 #include "v2/CustomParameters.h"
 
 namespace tgcalls {
@@ -576,34 +577,30 @@ void NativeNetworkingImpl::resetDtlsSrtpTransport() {
     _portAllocator.reset(new cricket::BasicPortAllocator(_networkManager.get(), _socketFactory.get(), _turnCustomizer.get(), _relayPortFactory.get()));
 
     uint32_t flags = _portAllocator->flags();
-    
+    const bool relayOnly = isRelayOnlyIce(_enableP2P, _proxy.has_value());
+
     if (getCustomParameterBool(_customParameters, "network_use_default_route")) {
         flags |= cricket::PORTALLOCATOR_DISABLE_ADAPTER_ENUMERATION;
     }
-    
+
     if (getCustomParameterBool(_customParameters, "network_enable_shared_socket")) {
         flags |= cricket::PORTALLOCATOR_ENABLE_SHARED_SOCKET;
     }
-    
-    flags |=
-        cricket::PORTALLOCATOR_ENABLE_IPV6 |
-        cricket::PORTALLOCATOR_ENABLE_IPV6_ON_WIFI;
+
+    if (shouldEnableIpv6Gathering(_enableP2P, _proxy.has_value())) {
+        flags |=
+            cricket::PORTALLOCATOR_ENABLE_IPV6 |
+            cricket::PORTALLOCATOR_ENABLE_IPV6_ON_WIFI;
+    }
 
     if (!_enableTCP) {
         flags |= cricket::PORTALLOCATOR_DISABLE_TCP;
     }
-    
-    if (_proxy || !_enableP2P) {
-        flags |= cricket::PORTALLOCATOR_DISABLE_UDP;
-        flags |= cricket::PORTALLOCATOR_DISABLE_STUN;
-        uint32_t candidateFilter = _portAllocator->candidate_filter();
-        candidateFilter &= ~(cricket::CF_REFLEXIVE);
-        _portAllocator->SetCandidateFilter(candidateFilter);
-    }
-    
+
     _portAllocator->set_step_delay(cricket::kMinimumStepDelay);
 
     _portAllocator->set_flags(flags);
+    applyRelayOnlyPolicy(_portAllocator.get(), relayOnly);
     _portAllocator->Initialize();
 
     cricket::ServerAddresses stunServers;
@@ -617,7 +614,7 @@ void NativeNetworkingImpl::resetDtlsSrtpTransport() {
                 server.password,
                 server.isTcp ? cricket::PROTO_TCP : cricket::PROTO_UDP
             ));
-        } else {
+        } else if (shouldPopulateStunServers(_enableP2P, _proxy.has_value())) {
             rtc::SocketAddress stunAddress = rtc::SocketAddress(server.host, server.port);
             stunServers.insert(stunAddress);
         }
@@ -852,6 +849,10 @@ void NativeNetworkingImpl::checkConnectionTimeout() {
 
 void NativeNetworkingImpl::candidateGathered(cricket::IceTransportInternal *transport, const cricket::Candidate &candidate) {
     assert(_threads->getNetworkThread()->IsCurrent());
+
+    if (!shouldAllowOutboundCandidate(candidate, _enableP2P, _proxy.has_value())) {
+        return;
+    }
 
     bool standaloneReflectorMode = getCustomParameterBool(_customParameters, "network_standalone_reflectors");
     if (standaloneReflectorMode && absl::EndsWith(candidate.address().hostname(), ".reflector")) {
